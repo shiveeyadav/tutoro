@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tutoro — 1-on-1 tutors and group classes online</title>
+<meta name="description" content="Learn anything with a tutor: book a 1-on-1 lesson or join a small group class. Languages, maths, coding and more.">
+<meta name="theme-color" content="#0f3b3a">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" data-nav><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="5" fill="#0f3b3a"/><path d="M9 20l5-8 4 6 3-4 3 6" stroke="#ffc94a" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Tutoro</a>
+  <nav class="main">
+    <a href="/tutors" data-nav>Find a tutor</a>
+    <a href="/classes" data-nav>Group classes</a>
+    <a href="/lessons" data-nav>My lessons</a>
+    <a href="/messages" data-nav>Messages</a>
+  </nav>
+  <div class="right" id="right"></div>
+</header>
+<main id="view" tabindex="-1"></main>
+<div class="modal" id="modal" hidden><div class="mcard" id="mcard" role="dialog" aria-modal="true"></div></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>
