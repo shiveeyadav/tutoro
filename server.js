@@ -14,7 +14,7 @@ const PACKS = [{ size: 5, off: 0 }, { size: 10, off: 0.05 }, { size: 20, off: 0.
 const PERIODS = { morning: [6, 12], afternoon: [12, 17], evening: [17, 22], night: [22, 30] };
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, lessons: {}, classes: {}, messages: [], reviews: [], payments: {}, payouts: [] };
+let db = { users: {}, sessions: {}, lessons: {}, classes: {}, messages: [], reviews: [], payments: {}, payouts: [], boards: {} };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
 let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); }, 120); };
 const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
@@ -301,6 +301,18 @@ const server = http.createServer(async (req, res) => {
         if (db.users[to].demo) return send(res, 400, { error: 'This is a demo tutor, so messages are switched off.' });
         db.messages.push({ id: id(6), from: me.name, to, text, at: Date.now(), read: false }); notify(to, `New message from ${me.display || me.name}`, '/messages/' + me.name); save();
         return send(res, 200, { ok: true });
+      }
+      // classroom: shared whiteboard + lesson chat for the people in a lesson or class (like Preply Space)
+      if ((m = p.match(/^\/api\/room\/(tutoro-[\w-]+)$/)) || (m = p.match(/^\/api\/room\/(tutoro-[\w-]+)\/(draw|chat|clear)$/))) {
+        const roomId = m[1], l = Object.values(db.lessons).find(x => x.room === roomId), c = !l && Object.values(db.classes).find(x => x.room === roomId);
+        const who = l ? [l.tutor, l.student] : c ? [c.tutor, ...c.students] : []; if (!who.includes(me.name)) return send(res, 403, { error: 'This classroom is only for the people in the lesson.' });
+        const bd = db.boards[roomId] = db.boards[roomId] || { strokes: [], chat: [], v: 0 }, act = p.split('/')[4];
+        if (req.method === 'GET') { const since = +url.searchParams.get('since') || 0; return send(res, 200, { v: bd.v, strokes: since > bd.v ? bd.strokes : bd.strokes.filter(x => x.n > since), chat: bd.chat.slice(-100), title: l ? `${l.trial ? 'Trial lesson' : 'Lesson'} · ${l.subject}` : c.title, tutor: l ? l.tutor : c.tutor, cleared: bd.cleared || 0 }); }
+        if (act === 'draw' && req.method === 'POST') { const pts = (Array.isArray(b.pts) ? b.pts : []).slice(0, 400).map(q => [Math.round(+q[0] * 1000) / 1000, Math.round(+q[1] * 1000) / 1000]).filter(q => q.every(Number.isFinite));
+          if (pts.length < 1) return send(res, 400, { error: 'Empty stroke' }); bd.v++; bd.strokes.push({ n: bd.v, by: me.name, c: /^#[0-9a-f]{6}$/i.test(b.c) ? b.c : '#0f3b3a', w: Math.max(1, Math.min(30, +b.w || 3)), pts, t: b.t === 'text' ? 'text' : undefined, text: b.t === 'text' ? clean(b.text, 120) : undefined });
+          if (bd.strokes.length > 3000) bd.strokes = bd.strokes.slice(-3000); save(); return send(res, 200, { v: bd.v }); }
+        if (act === 'clear' && req.method === 'POST') { bd.strokes = []; bd.v++; bd.cleared = bd.v; save(); return send(res, 200, { v: bd.v }); }
+        if (act === 'chat' && req.method === 'POST') { const text = clean(b.text, 500); if (!text) return send(res, 400, { error: 'Write something.' }); bd.chat.push({ by: me.display || me.name, me: me.name, text, at: Date.now() }); bd.chat = bd.chat.slice(-300); save(); return send(res, 200, { ok: true }); }
       }
       if (M('GET', '/api/notes')) { const n = me.notes || []; const out = n.slice(0, 20); n.forEach(x => x.read = true); save(); return send(res, 200, { notes: out }); }
       if (M('GET', '/api/payouts')) return send(res, 200, { balance: payoutBalance(me), payouts: db.payouts.filter(x => x.tutor === me.name).reverse() });

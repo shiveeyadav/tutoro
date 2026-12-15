@@ -27,7 +27,7 @@ const need = next => { if (!me) { login(next || location.pathname); return true;
 async function home() {
   $('#view').innerHTML = `<section class="hero"><div><h1>Learn with a tutor, <em>one-on-one</em> or in a small group.</h1>
     <p class="lead">Languages, maths, coding and more. Book a private lesson at a time that suits you, or join a live group class for a lower price.</p>
-    <form class="searchbar" id="hs"><select id="hsSub" aria-label="Subject"><option value="">What do you want to learn?</option>${META.subjects.map(s => `<option>${s}</option>`).join('')}</select><button class="btn go">Find tutors</button></form></div>
+    <p style="margin:0 0 10px"><button class="btn sun" id="quiz" type="button">✨ Find my tutor in 30 seconds</button></p><form class="searchbar" id="hs"><select id="hsSub" aria-label="Subject"><option value="">What do you want to learn?</option>${META.subjects.map(s => `<option>${s}</option>`).join('')}</select><button class="btn go">Find tutors</button></form></div>
     <div class="modes"><a class="mode" href="/tutors" data-nav><i>👤</i><b>1-on-1 lessons</b><span>Your own tutor, your pace. Start with a cheap 25-min trial.</span></a>
       <a class="mode g" href="/classes" data-nav><i>👥</i><b>Group classes</b><span>Live classes of 2–50 people. Learn together, pay less.</span></a></div></section>
     <h2>Popular tutors</h2><div id="ht"><p class="empty">Loading…</p></div>
@@ -36,10 +36,27 @@ async function home() {
       <div class="card"><b>2. Book a time</b>See free times in your own time zone. Add credits and book in two clicks.</div>
       <div class="card"><b>3. Learn live</b>Join the video room from My lessons. Leave a review after your lesson.</div></div>
     <div class="card" style="margin-top:22px;background:var(--ink);color:#fff"><div class="row between"><div><h3 style="color:#fff">Teach on Tutoro</h3><p style="margin:4px 0 0;opacity:.85">Set your own price and hours. Teach 1-on-1 and run group classes.</p></div><a class="btn sun" href="/teach" data-nav>Become a tutor</a></div></div>`;
+  $('#quiz').onclick = () => quiz();
   $('#hs').onsubmit = e => { e.preventDefault(); go('/tutors?subject=' + encodeURIComponent($('#hsSub').value)); };
   const [{ tutors }, { classes }] = await Promise.all([api('tutors'), api('classes')]);
   $('#ht').innerHTML = tutors.length ? tutors.slice(0, 4).map(tcard).join('') : '<p class="empty">No tutors yet. Be the first: <a href="/teach" data-nav>become a tutor</a>.</p>'; bindTcards();
   $('#hc').innerHTML = classes.length ? classes.slice(0, 6).map(ccard).join('') : '<p class="empty">No group classes scheduled yet.</p>';
+}
+
+// Preply-style matching quiz: a few taps, then the tutor list already filtered for you
+function quiz() {
+  const A = {}, steps = [
+    ['subject', 'What do you want to learn?', META.subjects.slice(0, 12).map(x => [x, x])],
+    ['goal', "What's your goal?", [['conversation', '🗣️ Speak with confidence'], ['exam', '📝 Pass an exam'], ['school', '🎒 Help with school'], ['career', '💼 For my career'], ['fun', '🌍 Travel or fun']]],
+    ['level', 'Your level?', [['beginner', 'Beginner'], ['intermediate', 'Intermediate'], ['advanced', 'Advanced']]],
+    ['max', 'Budget per 50-min lesson?', [['10', 'Up to $10'], ['20', 'Up to $20'], ['35', 'Up to $35'], ['', 'Any price']]],
+    ['times', 'When are you free?', [['morning', 'Morning 6–12'], ['afternoon', 'Afternoon 12–17'], ['evening', 'Evening 17–22'], ['night', 'Night 22–6'], ['', 'Any time']]],
+  ];
+  const show = i => { const [k, q, opts] = steps[i];
+    modal(`<small style="color:var(--dim)">Step ${i + 1} of ${steps.length}</small><div class="qbar"><i style="width:${100 * (i + 1) / steps.length}%"></i></div><h3>${q}</h3><div class="qopts">${opts.map(([v, l]) => `<button class="qopt" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>${i ? '<button class="btn ghost small" id="qback">← Back</button>' : ''}`);
+    $$('.qopt').forEach(b => b.onclick = () => { A[k] = b.dataset.v; if (i + 1 < steps.length) show(i + 1); else { closeModal(); localStorage.setItem('tt_goal', JSON.stringify(A)); go(`/tutors?subject=${encodeURIComponent(A.subject)}&max=${A.max}&times=${A.times}&match=1`); } });
+    if ($('#qback')) $('#qback').onclick = () => show(i - 1); };
+  show(0);
 }
 
 // ---------- tutors ----------
@@ -60,7 +77,7 @@ async function tutors() {
   $('#view').innerHTML = `<h1>Find your tutor</h1><p class="lead">Every tutor offers a short trial lesson, so you can see if it's a good fit.</p>
     <div class="filters"><select id="fSub"><option value="">All subjects</option>${META.subjects.map(s => `<option ${qs.get('subject') === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
       <select id="fSpk"><option value="">Speaks any language</option>${['English', 'Hindi', 'Spanish', 'Portuguese', 'French', 'German', 'Japanese', 'Arabic', 'Chinese'].map(s => `<option>${s}</option>`).join('')}</select>
-      <select id="fMax"><option value="">Any price</option><option value="10">Up to $10</option><option value="20">Up to $20</option><option value="35">Up to $35</option></select>
+      <select id="fMax"><option value="">Any price</option>${['10', '20', '35'].map(v => `<option value="${v}" ${qs.get('max') === v ? 'selected' : ''}>Up to $${v}</option>`).join('')}</select>
       <select id="fSort"><option value="">Popular</option><option value="rating">Top rated</option><option value="price">Lowest price</option></select>
       <input id="fQ" type="search" placeholder="Search name or keyword"></div>
     <div class="filters chipsrow"><span class="flabel">I'm free</span>${[['morning', 'Morning 6–12'], ['afternoon', 'Afternoon 12–17'], ['evening', 'Evening 17–22'], ['night', 'Night 22–6']].map(([k, l]) => `<button class="chip" data-time="${k}">${l}</button>`).join('')}
@@ -69,6 +86,8 @@ async function tutors() {
     const p = new URLSearchParams({ subject: $('#fSub').value, speaks: $('#fSpk').value, max: $('#fMax').value, sort: $('#fSort').value, q: $('#fQ').value, tz: tzOff(), times: $$('[data-time].on').map(b => b.dataset.time).join(), days: $$('[data-day].on').map(b => b.dataset.day).join(), saved: $('#fSaved').classList.contains('on') ? 1 : '' });
     const { tutors } = await api('tutors?' + p); $('#tl').innerHTML = tutors.length ? `<p style="color:var(--dim)">${tutors.length} tutor${tutors.length > 1 ? 's' : ''}</p>` + tutors.map(tcard).join('') : '<p class="empty">No tutors match. Try fewer filters.</p>'; bindTcards();
   };
+  (qs.get('times') || '').split(',').forEach(t => { const c = document.querySelector(`[data-time="${t}"]`); if (c) c.classList.add('on'); });
+  if (qs.get('match')) { const A = JSON.parse(localStorage.getItem('tt_goal') || '{}'); $('#view').querySelector('.lead').innerHTML = `<b>Your matches</b> for ${esc(A.subject || 'any subject')}${A.goal ? ' · ' + esc(A.goal) : ''}${A.level ? ' · ' + esc(A.level) : ''}. Book a cheap trial to see who fits best.`; }
   $$('.chipsrow .chip').forEach(c => c.onclick = () => { if (c.id === 'fSaved' && need('/tutors')) return; c.classList.toggle('on'); load(); });
   $$('.filters select').forEach(s => s.onchange = load); let t; $('#fQ').oninput = () => { clearTimeout(t); t = setTimeout(load, 300); }; load();
 }
@@ -203,12 +222,39 @@ function review(lid) {
   $$('#sp button').forEach(b => b.onclick = () => { n = +b.dataset.s; $$('#sp button').forEach(x => x.classList.toggle('on', +x.dataset.s <= n)); });
   $('#rvOk').onclick = async () => { try { await api(`lessons/${lid}/review`, { body: { stars: n, text: $('#rv').value } }); closeModal(); toast('Thanks for your review!'); lessons(); } catch (e) { toast(e.message); } };
 }
-function room(r) {
-  const title = new URLSearchParams(location.search).get('t') || 'Lesson';
-  const name = me ? me.display : 'Guest';
-  $('#view').innerHTML = `<div class="row between"><h1 style="font-size:28px">${esc(title)}</h1><div class="row"><a class="btn ghost" href="https://meet.jit.si/${encodeURIComponent(r)}" target="_blank" rel="noopener">Open in new tab</a><a class="btn" href="/lessons" data-nav>Leave</a></div></div>
-    <p class="lead">Video by Jitsi Meet. Allow camera and microphone when your browser asks.</p>
-    <iframe class="room" src="https://meet.jit.si/${encodeURIComponent(r)}#userInfo.displayName=%22${encodeURIComponent(name)}%22&config.prejoinPageEnabled=true" allow="camera; microphone; fullscreen; display-capture; autoplay" title="Lesson video room"></iframe>`;
+let roomTimer = null;
+async function room(r) {
+  if (need(location.pathname)) return;
+  const name = me ? me.display : 'Guest', title = new URLSearchParams(location.search).get('t') || 'Lesson';
+  let info; try { info = await api('room/' + r); } catch (e) { $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  $('#view').innerHTML = `<div class="row between"><h1 style="font-size:26px">${esc(info.title || title)}</h1><div class="row"><a class="btn ghost small" href="https://meet.jit.si/${encodeURIComponent(r)}" target="_blank" rel="noopener">Video in new tab</a><a class="btn small" href="/lessons" data-nav>Leave</a></div></div>
+    <div class="classroom"><iframe class="room" src="https://meet.jit.si/${encodeURIComponent(r)}#userInfo.displayName=%22${encodeURIComponent(name)}%22&config.prejoinPageEnabled=true" allow="camera; microphone; fullscreen; display-capture; autoplay" title="Lesson video"></iframe>
+      <div class="side card"><div class="seg" id="rtab"><button class="on" data-rt="board">✏️ Whiteboard</button><button data-rt="chat">💬 Chat</button></div>
+        <div id="rboard"><div class="row tools">${['#0f3b3a', '#ff6b57', '#2a7de1', '#e7a400', '#ffffff'].map((c, i) => `<button class="pen ${i ? '' : 'on'}" data-c="${c}" style="background:${c}" aria-label="Pen colour"></button>`).join('')}<select id="pw"><option value="3">Thin</option><option value="7">Medium</option><option value="16">Thick</option></select><button class="btn ghost small" id="ptext">T Text</button><button class="btn ghost small" id="pclear">Clear</button></div>
+          <canvas id="wb"></canvas><small style="color:var(--dim)">Everyone in the lesson sees the board live.</small></div>
+        <div id="rchat" hidden><div class="rmsgs" id="rmsgs"></div><form class="row" id="rcf"><input id="rct" type="text" maxlength="500" placeholder="Share a word, link or note" style="flex:1" autocomplete="off"><button class="btn go small">Send</button></form></div></div></div>`;
+  $$('#rtab button').forEach(b => b.onclick = () => { $$('#rtab button').forEach(x => x.classList.toggle('on', x === b)); $('#rboard').hidden = b.dataset.rt !== 'board'; $('#rchat').hidden = b.dataset.rt !== 'chat'; });
+  const cv = $('#wb'), g = cv.getContext('2d'); let strokes = [], v = 0, color = '#0f3b3a', textMode = false;
+  const fit = () => { const w = cv.clientWidth; cv.width = w * devicePixelRatio; cv.height = w * .75 * devicePixelRatio; cv.style.height = w * .75 + 'px'; redraw(); };
+  const redraw = () => { g.fillStyle = '#fffdf6'; g.fillRect(0, 0, cv.width, cv.height); strokes.forEach(drawStroke); };
+  function drawStroke(st) { const W = cv.width, H = cv.height; if (st.t === 'text') { g.fillStyle = st.c; g.font = `600 ${st.w * 4 * devicePixelRatio}px Inter, sans-serif`; g.fillText(st.text, st.pts[0][0] * W, st.pts[0][1] * H); return; }
+    g.strokeStyle = st.c; g.lineWidth = st.w * devicePixelRatio; g.lineCap = g.lineJoin = 'round'; g.beginPath(); st.pts.forEach((q, i) => i ? g.lineTo(q[0] * W, q[1] * H) : g.moveTo(q[0] * W, q[1] * H)); if (st.pts.length === 1) g.lineTo(st.pts[0][0] * W + .1, st.pts[0][1] * H); g.stroke(); }
+  let cur = null; const pos = e => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]; };
+  cv.onpointerdown = async e => { if (textMode) { const t = prompt('Text to put on the board'); textMode = false; $('#ptext').classList.remove('go'); if (!t) return; const st = { c: color, w: +$('#pw').value, pts: [pos(e)], t: 'text', text: t }; strokes.push(st); drawStroke(st); api(`room/${r}/draw`, { body: st }).catch(() => {}); return; }
+    cv.setPointerCapture(e.pointerId); cur = { c: color, w: +$('#pw').value, pts: [pos(e)] }; };
+  cv.onpointermove = e => { if (!cur) return; const q = pos(e); cur.pts.push(q); g.strokeStyle = cur.c; g.lineWidth = cur.w * devicePixelRatio; g.lineCap = 'round'; const a = cur.pts[cur.pts.length - 2]; g.beginPath(); g.moveTo(a[0] * cv.width, a[1] * cv.height); g.lineTo(q[0] * cv.width, q[1] * cv.height); g.stroke(); };
+  cv.onpointerup = () => { if (!cur) return; const st = cur; cur = null; strokes.push(st); for (let i = 0; i < st.pts.length; i += 400) api(`room/${r}/draw`, { body: { ...st, pts: st.pts.slice(i, i + 401) } }).catch(() => {}); };
+  $$('.pen').forEach(b => b.onclick = () => { color = b.dataset.c; $$('.pen').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#ptext').onclick = () => { textMode = !textMode; $('#ptext').classList.toggle('go', textMode); };
+  $('#pclear').onclick = async () => { if (!confirm('Clear the board for everyone?')) return; await api(`room/${r}/clear`, { body: {} }); strokes = []; redraw(); };
+  $('#rcf').onsubmit = async e => { e.preventDefault(); const t = $('#rct').value.trim(); if (!t) return; $('#rct').value = ''; await api(`room/${r}/chat`, { body: { text: t } }).catch(er => toast(er.message)); poll(); };
+  let lastChat = -1;
+  async function poll() { try { const d = await api(`room/${r}?since=${v}`);
+    let changed = false; if (d.cleared > v || d.v < v) { strokes = []; changed = true; }
+    d.strokes.forEach(x => { if (x.by !== me.name || changed) { strokes.push(x); changed = true; } }); if (changed) redraw(); v = d.v;
+    if (d.chat.length !== lastChat) { lastChat = d.chat.length; const box = $('#rmsgs'); if (box) { box.innerHTML = d.chat.map(c => `<div class="${c.me === me.name ? 'mine' : ''}"><b>${esc(c.by)}</b> ${esc(c.text).replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')}</div>`).join('') || '<small style="color:var(--dim)">No messages yet.</small>'; box.scrollTop = box.scrollHeight; } } } catch (_) {} }
+  const first = await api(`room/${r}?since=0`); strokes = first.strokes; v = first.v; fit(); window.addEventListener('resize', fit); poll();
+  clearInterval(roomTimer); roomTimer = setInterval(() => { if (!location.pathname.startsWith('/room/')) return clearInterval(roomTimer); poll(); }, 1500);
 }
 
 // ---------- messages ----------
