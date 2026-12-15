@@ -9,9 +9,12 @@
 const http = require('http'), crypto = require('crypto'), fs = require('fs'), path = require('path'), zlib = require('zlib');
 const PORT = process.env.PORT || 3000, DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data'), PUB = path.join(__dirname, 'public');
 const FEE = +(process.env.PLATFORM_FEE || 0.15); // share kept by the platform from each lesson
+const STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase(), PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const PACKS = [{ size: 5, off: 0 }, { size: 10, off: 0.05 }, { size: 20, off: 0.1 }];
+const PERIODS = { morning: [6, 12], afternoon: [12, 17], evening: [17, 22], night: [22, 30] };
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, lessons: {}, classes: {}, messages: [], reviews: [] };
+let db = { users: {}, sessions: {}, lessons: {}, classes: {}, messages: [], reviews: [], payments: {}, payouts: [] };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
 let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); }, 120); };
 const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
@@ -33,9 +36,23 @@ const tutorStats = name => {
 const tutorPub = (u, full) => ({
   name: u.name, display: u.display || u.name, headline: u.tutor.headline, subjects: u.tutor.subjects, speaks: u.tutor.speaks, country: u.tutor.country,
   price: u.tutor.price, trial: u.tutor.trial, hue: u.hue, demo: !!u.demo, video: full ? u.tutor.video : undefined, bio: full ? u.tutor.bio : (u.tutor.bio || '').slice(0, 220),
-  availability: full ? u.tutor.availability : undefined, tz: u.tz, ...tutorStats(u.name), since: u.created,
+  availability: full ? u.tutor.availability : undefined, tz: u.tz, ...tutorStats(u.name), since: u.created, tzOffset: u.tzOffset || 0,
+  saves: Object.values(db.users).filter(x => (x.saved || []).includes(u.name)).length,
 });
-const lessonPub = (l, me) => ({ ...l, room: (l.student === me.name || l.tutor === me.name) ? l.room : undefined,
+const withBadges = (t, me) => ({ ...t, saved: !!(me && (me.saved || []).includes(t.name)), super: !!(t.rating >= 4.8 && t.reviews >= 5 && t.lessons >= 10), fresh: Date.now() - t.since < 30 * 864e5 && t.lessons < 5,
+  pack: me && me.packages ? me.packages[t.name] || 0 : 0 });
+// does the tutor teach in the viewer's chosen parts of the day / days of the week? (viewer offset in minutes east of UTC)
+function fitsTimes(u, periods, days, viewerOff) {
+  if (!periods.length && !days.length) return true;
+  const av = u.tutor.availability || {}, off = u.tzOffset || 0;
+  for (const d in av) for (const sl of av[d]) {
+    const m = ((+d * 1440 + sl * 30 - off + viewerOff) % 10080 + 10080) % 10080, vd = Math.floor(m / 1440), h = (m % 1440) / 60;
+    if (days.length && !days.includes(vd)) continue;
+    if (!periods.length || periods.some(p => { const [a, z] = PERIODS[p]; return (h >= a && h < z) || (h + 24 >= a && h + 24 < z); })) return true;
+  }
+  return false;
+}
+const lessonPub = (l, me) => ({ ...l, notes: l.notes, homework: l.homework, room: (l.student === me.name || l.tutor === me.name) ? l.room : undefined,
   tutorDisplay: db.users[l.tutor] ? db.users[l.tutor].display || l.tutor : l.tutor, studentDisplay: db.users[l.student] ? db.users[l.student].display || l.student : l.student,
   reviewed: db.reviews.some(r => r.lesson === l.id) });
 const classPub = (c, me) => ({ ...c, students: undefined, taken: c.students.length, joined: !!(me && c.students.includes(me.name)), mine: !!(me && me.name === c.tutor),
@@ -56,6 +73,13 @@ function tutorFree(t, start, len) {
 function notify(to, text, link) { const u = db.users[to]; if (!u) return; (u.notes = u.notes || []).unshift({ id: id(5), text, link, at: Date.now(), read: false }); u.notes = u.notes.slice(0, 50); }
 const ledger = (u, amount, what) => { u.wallet = Math.round(((u.wallet || 0) + amount) * 100) / 100; (u.ledger = u.ledger || []).unshift({ at: Date.now(), amount, what }); u.ledger = u.ledger.slice(0, 100); };
 
+// what a tutor can withdraw: their share of finished lessons and classes, minus payouts already asked for
+function payoutBalance(u) {
+  const now = Date.now(), ls = Object.values(db.lessons).filter(l => l.tutor === u.name && l.status !== 'cancelled' && l.start + l.minutes * 6e4 < now).reduce((n, l) => n + l.price, 0);
+  const cs = Object.values(db.classes).filter(c => c.tutor === u.name && c.start + c.minutes * 6e4 < now).reduce((n, c) => n + c.price * c.students.length, 0);
+  const out = db.payouts.filter(x => x.tutor === u.name && x.status !== 'rejected').reduce((n, x) => n + x.amount, 0);
+  return Math.max(0, Math.round(((ls + cs) * (1 - FEE) - out) * 100) / 100);
+}
 // ---------- demo data ----------
 if (process.env.SEED_DEMO && !Object.values(db.users).some(u => u.demo)) {
   const demo = [
@@ -95,7 +119,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) {
       const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : p.match(re));
-      if (M('GET', '/api/meta')) return send(res, 200, { subjects: SUBJECTS, levels: LEVELS, fee: FEE });
+      if (M('GET', '/api/meta')) return send(res, 200, { subjects: SUBJECTS, levels: LEVELS, fee: FEE, payments: STRIPE ? 'stripe' : 'demo', currency: CURRENCY });
       // auth
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, rec = (rate.get(ip) || []).filter(t => Date.now() - t < 6e5); if (rec.length > 25) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); rec.push(Date.now()); rate.set(ip, rec);
@@ -110,15 +134,16 @@ const server = http.createServer(async (req, res) => {
       // public browsing
       if (M('GET', '/api/tutors')) {
         const q = clean(url.searchParams.get('q'), 60).toLowerCase(), subj = url.searchParams.get('subject'), speaks = url.searchParams.get('speaks'), max = +url.searchParams.get('max') || 0, sort = url.searchParams.get('sort');
+        const periods = (url.searchParams.get('times') || '').split(',').filter(x => PERIODS[x]), days = (url.searchParams.get('days') || '').split(',').filter(x => x !== '').map(Number).filter(n => n >= 0 && n < 7), vOff = +url.searchParams.get('tz') || 0, onlySaved = url.searchParams.get('saved') === '1';
         let list = Object.values(db.users).filter(u => u.tutor && u.tutor.listed !== false && (!subj || u.tutor.subjects.includes(subj)) && (!speaks || u.tutor.speaks.includes(speaks)) && (!max || u.tutor.price <= max)
-          && (!q || `${u.display} ${u.tutor.headline} ${u.tutor.subjects.join(' ')} ${u.tutor.country}`.toLowerCase().includes(q))).map(u => tutorPub(u));
+          && (!q || `${u.display} ${u.tutor.headline} ${u.tutor.subjects.join(' ')} ${u.tutor.country}`.toLowerCase().includes(q)) && fitsTimes(u, periods, days, vOff) && (!onlySaved || (me && (me.saved || []).includes(u.name)))).map(u => withBadges(tutorPub(u), me));
         list.sort(sort === 'price' ? (a, b) => a.price - b.price : sort === 'rating' ? (a, b) => (b.rating || 0) - (a.rating || 0) : (a, b) => (b.lessons + b.reviews * 3 - (b.demo ? 50 : 0)) - (a.lessons + a.reviews * 3 - (a.demo ? 50 : 0)));
         return send(res, 200, { tutors: list });
       }
       let m;
       if ((m = M('GET', /^\/api\/tutors\/([a-z0-9_]+)$/))) {
         const t = db.users[m[1]]; if (!t || !t.tutor) return send(res, 404, { error: 'Tutor not found' });
-        return send(res, 200, { tutor: tutorPub(t, true), reviews: db.reviews.filter(r => r.tutor === t.name).slice(-30).reverse().map(r => ({ ...r, by: db.users[r.student] ? db.users[r.student].display : r.student })),
+        return send(res, 200, { tutor: withBadges(tutorPub(t, true), me), packs: PACKS.map(x => ({ ...x, price: Math.round(t.tutor.price * x.size * (1 - x.off) * 100) / 100 })), reviews: db.reviews.filter(r => r.tutor === t.name).slice(-30).reverse().map(r => ({ ...r, by: db.users[r.student] ? db.users[r.student].display : r.student })),
           classes: Object.values(db.classes).filter(c => c.tutor === t.name && c.start > Date.now()).sort((a, b) => a.start - b.start).map(c => classPub(c, me)) });
       }
       if ((m = M('GET', /^\/api\/tutors\/([a-z0-9_]+)\/slots$/))) {
@@ -151,21 +176,66 @@ const server = http.createServer(async (req, res) => {
           video: /^https:\/\/(www\.)?(youtube\.com|youtu\.be|vimeo\.com)\//.test(b.video || '') ? clean(b.video, 200) : '', availability: av, listed: b.listed !== false };
         save(); return send(res, 200, meOut(me));
       }
+      if ((m = M('POST', /^\/api\/tutors\/([a-z0-9_]+)\/save$/))) { if (!db.users[m[1]] || !db.users[m[1]].tutor) return send(res, 404, { error: 'Tutor not found' }); me.saved = me.saved || []; const i = me.saved.indexOf(m[1]); i < 0 ? me.saved.push(m[1]) : me.saved.splice(i, 1); save(); return send(res, 200, { saved: i < 0 }); }
+      if (M('POST', '/api/packages')) {
+        const t = db.users[clean(b.tutor, 24)], pk = PACKS.find(x => x.size === +b.size); if (!t || !t.tutor) return send(res, 404, { error: 'Tutor not found' }); if (!pk) return send(res, 400, { error: 'Pick a package.' }); if (t.name === me.name) return send(res, 400, { error: "You can't buy your own lessons." });
+        const cost = Math.round(t.tutor.price * pk.size * (1 - pk.off) * 100) / 100; if ((me.wallet || 0) < cost) return send(res, 402, { error: `Not enough credits: ${cost} needed.`, need: cost });
+        ledger(me, -cost, `${pk.size}-lesson package with ${t.display || t.name}${pk.off ? ` (${pk.off * 100}% off)` : ''}`); me.packages = me.packages || {}; me.packPrice = me.packPrice || {}; const had = me.packages[t.name] || 0; me.packPrice[t.name] = Math.round(((me.packPrice[t.name] || 0) * had + cost) / (had + pk.size) * 100) / 100; me.packages[t.name] = had + pk.size;
+        (t.packSales = t.packSales || []).push({ at: Date.now(), student: me.name, size: pk.size, amount: cost }); notify(t.name, `${me.display || me.name} bought ${pk.size} lessons with you`, '/teach'); save();
+        return send(res, 200, { lessonsLeft: me.packages[t.name], wallet: me.wallet });
+      }
+      if ((m = M('POST', /^\/api\/lessons\/([\w-]+)\/reschedule$/))) {
+        const l = db.lessons[m[1]]; if (!l || (l.student !== me.name && l.tutor !== me.name)) return send(res, 404, { error: 'Lesson not found' }); if (l.status === 'cancelled') return send(res, 400, { error: 'This lesson was cancelled.' });
+        if (l.start - Date.now() < 12 * HOUR) return send(res, 400, { error: 'Lessons can be moved up to 12 hours before they start.' });
+        const t = db.users[l.tutor], to = +b.start; if (!(to > Date.now() + 2 * HOUR)) return send(res, 400, { error: 'Pick a time at least 2 hours from now.' });
+        const was = l.status; l.status = 'cancelled'; const ok = tutorFree(t, to, l.minutes * 6e4); l.status = was; if (!ok) return send(res, 409, { error: 'The tutor is not free then. Pick another slot.' });
+        const old = l.start; l.start = to; l.moved = (l.moved || 0) + 1; notify(me.name === l.tutor ? l.student : l.tutor, `${me.display || me.name} moved your lesson from ${new Date(old).toUTCString().slice(0, 22)} to ${new Date(to).toUTCString().slice(0, 22)} UTC`, '/lessons'); save();
+        return send(res, 200, { lesson: lessonPub(l, me) });
+      }
+      if ((m = M('PATCH', /^\/api\/lessons\/([\w-]+)\/notes$/))) {
+        const l = db.lessons[m[1]]; if (!l || l.tutor !== me.name) return send(res, 404, { error: 'Lesson not found' });
+        l.notes = clean(b.notes, 3000); l.homework = clean(b.homework, 1500); notify(l.student, `${me.display || me.name} added notes${l.homework ? ' and homework' : ''} to your lesson`, '/lessons'); save(); return send(res, 200, { lesson: lessonPub(l, me) });
+      }
+      if (M('GET', '/api/saved')) return send(res, 200, { tutors: (me.saved || []).map(n => db.users[n]).filter(u => u && u.tutor).map(u => withBadges(tutorPub(u), me)), packages: me.packages || {} });
+      if (M('POST', '/api/payouts')) {
+        if (!me.tutor) return send(res, 403, { error: 'Not a tutor.' }); const bal = payoutBalance(me), amt = Math.round(+b.amount * 100) / 100, method = ['PayPal', 'Bank transfer', 'Wise'].includes(b.method) ? b.method : null, to = clean(b.to, 120);
+        if (!method || !to) return send(res, 400, { error: 'Choose how to get paid and where.' }); if (!(amt >= 10)) return send(res, 400, { error: 'Minimum payout is 10.' }); if (amt > bal) return send(res, 400, { error: `You can withdraw up to ${bal}.` });
+        const po = { id: id(6), tutor: me.name, amount: amt, method, to, status: 'requested', at: Date.now() }; db.payouts.push(po); save(); return send(res, 200, { payout: po, balance: payoutBalance(me) });
+      }
+      if (M('POST', '/api/wallet/checkout')) { // real card payment through Stripe Checkout
+        if (!STRIPE) return send(res, 400, { error: 'Card payments are not switched on yet.' }); const a = Math.round(+b.amount * 100) / 100; if (!(a >= 5 && a <= 500)) return send(res, 400, { error: 'Add between 5 and 500.' });
+        const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+        const form = new URLSearchParams({ mode: 'payment', success_url: base + '/wallet?paid={CHECKOUT_SESSION_ID}', cancel_url: base + '/wallet', client_reference_id: me.name, 'metadata[user]': me.name,
+          'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': CURRENCY, 'line_items[0][price_data][unit_amount]': String(Math.round(a * 100)), 'line_items[0][price_data][product_data][name]': 'Tutoro lesson credits' });
+        const r = await fetch('https://api.stripe.com/v1/checkout/sessions', { method: 'POST', headers: { Authorization: 'Bearer ' + STRIPE, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form });
+        const j = await r.json(); if (!r.ok) return send(res, 502, { error: (j.error && j.error.message) || 'Payment service error' }); return send(res, 200, { url: j.url });
+      }
+      if (M('POST', '/api/wallet/confirm')) {
+        if (!STRIPE) return send(res, 400, { error: 'Card payments are off.' }); const sid = clean(b.session, 200); if (!/^cs_/.test(sid)) return send(res, 400, { error: 'Bad payment id.' });
+        if (db.payments[sid]) return send(res, 200, { wallet: me.wallet, already: true });
+        const r = await fetch('https://api.stripe.com/v1/checkout/sessions/' + encodeURIComponent(sid), { headers: { Authorization: 'Bearer ' + STRIPE } }); const j = await r.json();
+        if (!r.ok || j.payment_status !== 'paid' || (j.metadata || {}).user !== me.name) return send(res, 400, { error: 'Payment not completed.' });
+        const a = j.amount_total / 100; db.payments[sid] = { user: me.name, amount: a, at: Date.now() }; ledger(me, a, 'Credits added by card'); save(); return send(res, 200, { wallet: me.wallet, added: a });
+      }
       // wallet (demo top-up until payments are connected)
       if (M('GET', '/api/wallet')) return send(res, 200, { wallet: me.wallet || 0, ledger: me.ledger || [] });
-      if (M('POST', '/api/wallet/topup')) { const a = Math.round(+b.amount * 100) / 100; if (!(a >= 5 && a <= 500)) return send(res, 400, { error: 'Top up between 5 and 500.' }); ledger(me, a, 'Credits added (demo — no card charged)'); save(); return send(res, 200, { wallet: me.wallet }); }
+      if (M('POST', '/api/wallet/topup')) { if (STRIPE) return send(res, 400, { error: 'Add credits with a card.' }); const a = Math.round(+b.amount * 100) / 100; if (!(a >= 5 && a <= 500)) return send(res, 400, { error: 'Top up between 5 and 500.' }); ledger(me, a, 'Credits added (demo — no card charged)'); save(); return send(res, 200, { wallet: me.wallet }); }
       // book a 1-on-1 lesson
       if (M('POST', '/api/lessons')) {
         const t = db.users[clean(b.tutor, 24)]; if (!t || !t.tutor) return send(res, 404, { error: 'Tutor not found' }); if (t.name === me.name) return send(res, 400, { error: "You can't book yourself." });
         const trial = !!b.trial, minutes = trial ? 25 : 50, start = +b.start;
         if (trial && Object.values(db.lessons).some(l => l.tutor === t.name && l.student === me.name && l.trial && l.status !== 'cancelled')) return send(res, 400, { error: 'You already had a trial with this tutor. Book a full lesson.' });
         if (!(start > Date.now() + HOUR) || !tutorFree(t, start, minutes * 6e4)) return send(res, 409, { error: 'That time is no longer free. Pick another slot.' });
-        const price = trial ? t.tutor.trial : t.tutor.price;
-        if ((me.wallet || 0) < price) return send(res, 402, { error: `Not enough credits: this lesson costs ${price}. Add credits in your wallet.`, need: price });
-        const l = { id: id(7), tutor: t.name, student: me.name, start, minutes, price, trial, subject: clean(b.subject, 40) || t.tutor.subjects[0], note: clean(b.note, 400), status: 'booked', room: 'tutoro-' + id(9), created: Date.now() };
-        db.lessons[l.id] = l; ledger(me, -price, `${trial ? 'Trial' : 'Lesson'} with ${t.display || t.name}`);
-        notify(t.name, `${me.display || me.name} booked a ${trial ? 'trial ' : ''}lesson with you`, '/lessons'); save();
-        return send(res, 200, { lesson: lessonPub(l, me), wallet: me.wallet });
+        const weeks = trial ? 1 : Math.max(1, Math.min(12, Math.round(+b.weeks || 1))), starts = Array.from({ length: weeks }, (_, w) => start + w * 7 * 24 * HOUR);
+        if (!starts.every(st => tutorFree(t, st, minutes * 6e4))) return send(res, 409, { error: weeks > 1 ? 'The tutor is not free at this time every week. Pick fewer weeks or another time.' : 'That time is no longer free. Pick another slot.' });
+        const price = trial ? t.tutor.trial : t.tutor.price; me.packages = me.packages || {};
+        const fromPack = trial ? 0 : Math.min(me.packages[t.name] || 0, weeks), cash = Math.round(price * (weeks - fromPack) * 100) / 100;
+        if ((me.wallet || 0) < cash) return send(res, 402, { error: `Not enough credits: ${cash} needed. Add credits in your wallet.`, need: cash });
+        const made = starts.map((st, i) => ({ id: id(7), tutor: t.name, student: me.name, start: st, minutes, price: i < fromPack ? ((me.packPrice || {})[t.name] || price) : price, trial, subject: clean(b.subject, 40) || t.tutor.subjects[0], note: clean(b.note, 400), status: 'booked', room: 'tutoro-' + id(9), created: Date.now(), paid: i < fromPack ? 'package' : 'wallet', series: weeks > 1 ? `${i + 1}/${weeks}` : undefined }));
+        made.forEach(l => { db.lessons[l.id] = l; }); if (fromPack) me.packages[t.name] -= fromPack;
+        if (cash) ledger(me, -cash, `${trial ? 'Trial' : weeks > 1 ? weeks + ' weekly lessons' : 'Lesson'} with ${t.display || t.name}`);
+        notify(t.name, `${me.display || me.name} booked ${weeks > 1 ? weeks + ' weekly lessons' : `a ${trial ? 'trial ' : ''}lesson`} with you`, '/lessons'); save();
+        return send(res, 200, { lesson: lessonPub(made[0], me), lessons: made.length, fromPackage: fromPack, wallet: me.wallet });
       }
       if (M('GET', '/api/lessons')) {
         const mine = Object.values(db.lessons).filter(l => l.student === me.name || l.tutor === me.name).sort((a, b) => a.start - b.start).map(l => lessonPub(l, me));
@@ -176,7 +246,7 @@ const server = http.createServer(async (req, res) => {
         const l = db.lessons[m[1]]; if (!l || (l.student !== me.name && l.tutor !== me.name)) return send(res, 404, { error: 'Lesson not found' });
         if (l.status === 'cancelled') return send(res, 400, { error: 'Already cancelled.' }); if (l.start < Date.now()) return send(res, 400, { error: 'This lesson already started.' });
         const refund = me.name === l.tutor || l.start - Date.now() > 12 * HOUR; l.status = 'cancelled'; l.cancelledBy = me.name;
-        const st = db.users[l.student]; if (refund && st) ledger(st, l.price, 'Refund: cancelled lesson');
+        const st = db.users[l.student]; if (refund && st) { if (l.paid === 'package') { st.packages = st.packages || {}; st.packages[l.tutor] = (st.packages[l.tutor] || 0) + 1; } else ledger(st, l.price, 'Refund: cancelled lesson'); }
         notify(me.name === l.tutor ? l.student : l.tutor, `${me.display || me.name} cancelled the lesson on ${new Date(l.start).toUTCString().slice(0, 22)} UTC${refund ? ' (refunded)' : ''}`, '/lessons'); save();
         return send(res, 200, { ok: true, refunded: refund });
       }
@@ -233,6 +303,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true });
       }
       if (M('GET', '/api/notes')) { const n = me.notes || []; const out = n.slice(0, 20); n.forEach(x => x.read = true); save(); return send(res, 200, { notes: out }); }
+      if (M('GET', '/api/payouts')) return send(res, 200, { balance: payoutBalance(me), payouts: db.payouts.filter(x => x.tutor === me.name).reverse() });
       if (M('GET', '/api/earnings')) {
         if (!me.tutor) return send(res, 403, { error: 'Not a tutor.' }); const now = Date.now();
         const ls = Object.values(db.lessons).filter(l => l.tutor === me.name && l.status !== 'cancelled'), cs = Object.values(db.classes).filter(c => c.tutor === me.name);

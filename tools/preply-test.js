@@ -1,0 +1,33 @@
+// Packages, weekly booking, reschedule, notes, saved tutors, time filters, payouts: node tools/preply-test.js (server :3911, SEED_DEMO=1)
+const B='http://localhost:3911/api/'; let ok=0,bad=0;
+const call=async(p,o={},tok)=>{const r=await fetch(B+p,{method:o.method||(o.body?'POST':'GET'),headers:{'Content-Type':'application/json',...(tok?{Authorization:'Bearer '+tok}:{})},body:o.body?JSON.stringify(o.body):undefined});return {s:r.status,j:await r.json()}};
+const t=(n,c,i='')=>{c?ok++:bad++; console.log((c?'PASS ':'FAIL ')+n+(i?' — '+i:''))};
+(async()=>{ const sfx=Date.now()%1e5;
+ const st=(await call('register',{body:{name:'ps'+sfx,password:'secret1',tzOffset:330}})).j.token, te=(await call('register',{body:{name:'pt'+sfx,password:'secret1',tzOffset:0}})).j.token, T='pt'+sfx;
+ const av={}; for(let d=0;d<7;d++) av[d]=d===1?Array.from({length:16},(_,i)=>18+i):[]; // Mondays 09:00-17:00 UTC
+ await call('me/tutor',{method:'PUT',body:{subjects:['Maths'],price:20,trial:5,availability:av}},te);
+ let r=await call('tutors?times=morning&tz=0'); t('morning filter includes',r.j.tutors.some(x=>x.name===T));
+ r=await call('tutors?times=night&tz=0'); t('night filter excludes',!r.j.tutors.some(x=>x.name===T));
+ r=await call('tutors?times=afternoon&tz=330'); t('tz shift: 9-17 UTC is afternoon/evening IST',r.j.tutors.some(x=>x.name===T));
+ r=await call('tutors?days=2&tz=0'); t('day filter excludes',!r.j.tutors.some(x=>x.name===T));
+ r=await call('tutors/'+T+'/save',{body:{}},st); t('save tutor',r.j.saved);
+ r=await call('tutors?saved=1',{},st); t('saved filter',r.j.tutors.length===1&&r.j.tutors[0].saved);
+ await call('wallet/topup',{body:{amount:500}},st);
+ r=await call('tutors/'+T); t('packs offered',r.j.packs.length===3&&r.j.packs[1].price===190);
+ r=await call('packages',{body:{tutor:T,size:5}},st); t('buy package',r.j.lessonsLeft===5&&r.j.wallet===400);
+ r=await call('tutors/'+T+'/slots?minutes=50'); const slot=r.j.slots.find(x=>x>Date.now()+2*864e5);
+ r=await call('lessons',{body:{tutor:T,start:slot,weeks:4}},st); t('weekly x4 uses package',r.j.lessons===4&&r.j.fromPackage===4&&r.j.wallet===400,JSON.stringify(r.j).slice(0,120));
+ r=await call('lessons',{body:{tutor:T,start:slot+7*864e5*4,weeks:2}},st); t('next 2: 1 package + 1 cash',r.j.fromPackage===1&&r.j.wallet===380,JSON.stringify(r.j).slice(0,120));
+ const L=(await call('lessons',{},st)).j.lessons; t('6 lessons booked',L.length===6&&L[0].series==='1/4');
+ const slots2=(await call('tutors/'+T+'/slots?minutes=50')).j.slots; const to=slots2.find(x=>x>Date.now()+2*864e5 && !L.some(l=>l.start===x));
+ r=await call('lessons/'+L[0].id+'/reschedule',{body:{start:to}},st); t('reschedule',r.s===200&&r.j.lesson.start===to,r.j.error||'');
+ r=await call('lessons/'+L[1].id+'/reschedule',{body:{start:L[2].start}},st); t('reschedule clash blocked',r.s===409);
+ r=await call('lessons/'+L[0].id+'/notes',{method:'PATCH',body:{notes:'Fractions',homework:'Page 12'}},st); t('student cannot write notes',r.s===404);
+ r=await call('lessons/'+L[0].id+'/notes',{method:'PATCH',body:{notes:'Fractions',homework:'Page 12'}},te); t('tutor notes',r.j.lesson.homework==='Page 12');
+ r=await call('lessons',{},st); t('student sees notes',r.j.lessons.find(l=>l.id===L[0].id).notes==='Fractions');
+ r=await call('lessons/'+L[1].id+'/cancel',{body:{}},st); r=await call('saved',{},st); t('cancel returns package lesson',r.j.packages[T]===1,JSON.stringify(r.j.packages));
+ r=await call('payouts',{},te); t('payout balance 0 before lessons',r.j.balance===0);
+ r=await call('payouts',{body:{amount:10,method:'PayPal',to:'x@y.z'}},te); t('payout over balance blocked',r.s===400);
+ r=await call('meta'); t('payments mode',r.j.payments==='demo');
+ r=await call('wallet/checkout',{body:{amount:20}},st); t('checkout off without key',r.s===400);
+ console.log('ok',ok,'bad',bad); })();

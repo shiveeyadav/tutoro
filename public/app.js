@@ -44,16 +44,17 @@ async function home() {
 
 // ---------- tutors ----------
 function tcard(t) {
-  return `<article class="tcard">${av(t.display, t.hue)}
+  return `<article class="tcard"><div class="avwrap">${av(t.display, t.hue)}<button class="heart ${t.saved ? 'on' : ''}" data-save="${t.name}" aria-label="Save tutor">${t.saved ? '♥' : '♡'}</button></div>
     <div><h3><a href="/u/${t.name}" data-nav>${esc(t.display)}</a> ${t.country ? `<small style="color:var(--dim);font-weight:500">· ${esc(t.country)}</small>` : ''}</h3>
-      <div class="sub">${esc(t.headline)}</div><div class="tags">${t.demo ? '<span class="tag demo">Demo profile</span>' : ''}${t.subjects.map(s => `<span class="tag">${esc(s)}</span>`).join('')}</div>
+      <div class="sub">${esc(t.headline)}</div><div class="tags">${t.super ? '<span class="tag super">★ Super tutor</span>' : ''}${t.fresh && !t.demo ? '<span class="tag">New tutor</span>' : ''}${t.demo ? '<span class="tag demo">Demo profile</span>' : ''}${t.subjects.map(s => `<span class="tag">${esc(s)}</span>`).join('')}</div>
       <p style="margin:8px 0 0;font-size:14px">${esc(t.bio)}${t.bio && t.bio.length >= 220 ? '…' : ''}</p>
       <div class="stats"><span><b>${stars(t.rating)}</b>${t.reviews ? ` (${t.reviews})` : ''}</span><span><b>${t.students}</b> students</span><span><b>${t.lessons}</b> lessons</span><span>Speaks ${esc(t.speaks.join(', '))}</span></div></div>
     <div class="tside"><div class="price">${money(t.price)} <small>/ 50-min lesson</small></div>
-      <a class="btn go" href="/u/${t.name}?book=trial" data-nav>Book trial · ${money(t.trial)}</a>
+      ${t.pack ? `<small class="packleft">${t.pack} prepaid lesson${t.pack > 1 ? 's' : ''} left</small>` : ''}<a class="btn go" href="/u/${t.name}?book=trial" data-nav>Book trial · ${money(t.trial)}</a>
       <button class="btn ghost" data-msg="${t.name}">Send message</button><a class="btn ghost small" href="/u/${t.name}" data-nav>View profile</a></div></article>`;
 }
-function bindTcards() { $$('[data-msg]').forEach(b => b.onclick = () => { if (!need()) go('/messages/' + b.dataset.msg); }); }
+function bindTcards() { $$('[data-msg]').forEach(b => b.onclick = () => { if (!need()) go('/messages/' + b.dataset.msg); }); bindHearts(); }
+function bindHearts() { $$('[data-save]').forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); if (need()) return; const j = await api(`tutors/${b.dataset.save}/save`, { body: {} }); b.classList.toggle('on', j.saved); b.textContent = j.saved ? '♥' : '♡'; toast(j.saved ? 'Saved to your tutors' : 'Removed from saved'); }); }
 async function tutors() {
   const qs = new URLSearchParams(location.search);
   $('#view').innerHTML = `<h1>Find your tutor</h1><p class="lead">Every tutor offers a short trial lesson, so you can see if it's a good fit.</p>
@@ -61,17 +62,20 @@ async function tutors() {
       <select id="fSpk"><option value="">Speaks any language</option>${['English', 'Hindi', 'Spanish', 'Portuguese', 'French', 'German', 'Japanese', 'Arabic', 'Chinese'].map(s => `<option>${s}</option>`).join('')}</select>
       <select id="fMax"><option value="">Any price</option><option value="10">Up to $10</option><option value="20">Up to $20</option><option value="35">Up to $35</option></select>
       <select id="fSort"><option value="">Popular</option><option value="rating">Top rated</option><option value="price">Lowest price</option></select>
-      <input id="fQ" type="search" placeholder="Search name or keyword"></div><div id="tl"><p class="empty">Loading…</p></div>`;
+      <input id="fQ" type="search" placeholder="Search name or keyword"></div>
+    <div class="filters chipsrow"><span class="flabel">I'm free</span>${[['morning', 'Morning 6–12'], ['afternoon', 'Afternoon 12–17'], ['evening', 'Evening 17–22'], ['night', 'Night 22–6']].map(([k, l]) => `<button class="chip" data-time="${k}">${l}</button>`).join('')}
+      <span class="flabel">on</span>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<button class="chip" data-day="${i}">${d}</button>`).join('')}<button class="chip" id="fSaved">♥ Saved</button></div><div id="tl"><p class="empty">Loading…</p></div>`;
   const load = async () => {
-    const p = new URLSearchParams({ subject: $('#fSub').value, speaks: $('#fSpk').value, max: $('#fMax').value, sort: $('#fSort').value, q: $('#fQ').value });
+    const p = new URLSearchParams({ subject: $('#fSub').value, speaks: $('#fSpk').value, max: $('#fMax').value, sort: $('#fSort').value, q: $('#fQ').value, tz: tzOff(), times: $$('[data-time].on').map(b => b.dataset.time).join(), days: $$('[data-day].on').map(b => b.dataset.day).join(), saved: $('#fSaved').classList.contains('on') ? 1 : '' });
     const { tutors } = await api('tutors?' + p); $('#tl').innerHTML = tutors.length ? `<p style="color:var(--dim)">${tutors.length} tutor${tutors.length > 1 ? 's' : ''}</p>` + tutors.map(tcard).join('') : '<p class="empty">No tutors match. Try fewer filters.</p>'; bindTcards();
   };
+  $$('.chipsrow .chip').forEach(c => c.onclick = () => { if (c.id === 'fSaved' && need('/tutors')) return; c.classList.toggle('on'); load(); });
   $$('.filters select').forEach(s => s.onchange = load); let t; $('#fQ').oninput = () => { clearTimeout(t); t = setTimeout(load, 300); }; load();
 }
 
 async function profile(name) {
   const book = new URLSearchParams(location.search).get('book');
-  const { tutor: t, reviews, classes } = await api('tutors/' + name);
+  const { tutor: t, reviews, classes, packs } = await api('tutors/' + name);
   const vid = t.video && (t.video.match(/(?:youtu\.be\/|v=)([\w-]{11})/) || [])[1];
   $('#view').innerHTML = `<div class="grid2"><div>
       <div class="row" style="align-items:flex-start;gap:18px">${av(t.display, t.hue, 'big')}<div><h1 style="margin:0">${esc(t.display)}</h1><div class="sub" style="color:var(--dim)">${esc(t.headline)}</div>
@@ -85,8 +89,13 @@ async function profile(name) {
       <h2>What students say</h2>${reviews.length ? reviews.map(r => `<div class="card" style="margin-bottom:10px"><div class="row between"><b>${esc(r.by)}</b><span class="stars">${'★'.repeat(r.stars)}</span></div><p style="margin:6px 0 0">${esc(r.text || '')}</p><small style="color:var(--dim)">${fmtDay(r.at)}</small></div>`).join('') : '<p class="empty">No reviews yet.</p>'}
     </div><aside class="card" style="position:sticky;top:80px"><div class="price">${money(t.price)} <small>/ 50 min</small></div><p style="margin:4px 0 14px;color:var(--dim)">Trial lesson ${money(t.trial)} · 25 min</p>
       <button class="btn go" style="width:100%" id="goBook">Book a trial lesson</button><button class="btn ghost" style="width:100%;margin-top:8px" id="msgT">Send message</button>
+      <button class="btn ghost" style="width:100%;margin-top:8px" data-save="${t.name}">${t.saved ? '♥ Saved' : '♡ Save tutor'}</button>
+      <div class="packs"><b>Save with a package</b>${t.pack ? `<small class="packleft">You have ${t.pack} prepaid lesson${t.pack > 1 ? 's' : ''}</small>` : ''}${packs.map(p => `<button class="pack" data-pack="${p.size}"><span>${p.size} lessons</span><b>${money(p.price)}</b>${p.off ? `<i>−${p.off * 100}%</i>` : '<i>&nbsp;</i>'}</button>`).join('')}<small>Prepaid lessons are used first when you book a 50-min lesson.</small></div>
       <p style="font-size:13px;color:var(--dim);margin:14px 0 0">Free cancellation up to 12 hours before a lesson.</p></aside></div>`;
   let kind = book === 'lesson' ? 'lesson' : 'trial';
+  $$('[data-save]').forEach(b => b.onclick = async () => { if (need()) return; const j = await api(`tutors/${t.name}/save`, { body: {} }); b.textContent = j.saved ? '♥ Saved' : '♡ Save tutor'; });
+  $$('[data-pack]').forEach(b => b.onclick = async () => { if (need()) return; const p = packs.find(x => x.size === +b.dataset.pack); if (!confirm(`Buy ${p.size} lessons with ${t.display} for ${money(p.price)}?`)) return;
+    try { const j = await api('packages', { body: { tutor: t.name, size: p.size } }); me.wallet = j.wallet; header(); toast(`Done! You have ${j.lessonsLeft} prepaid lessons.`); profile(name); } catch (e) { if (e.status === 402) topup(e.data.need); else toast(e.message); } });
   $$('#bk button').forEach(b => b.onclick = () => { kind = b.dataset.k; $$('#bk button').forEach(x => x.classList.toggle('on', x === b)); loadCal(); });
   $('#goBook').onclick = () => $('#cal').scrollIntoView({ behavior: 'smooth', block: 'center' });
   $('#msgT').onclick = () => { if (!need()) go('/messages/' + t.name); };
@@ -105,9 +114,10 @@ async function profile(name) {
     modal(`<h3>Confirm your ${kind === 'trial' ? 'trial ' : ''}lesson</h3><p>${esc(t.display)} · ${kind === 'trial' ? 25 : 50} min<br><b>${fmtWhen(start)}</b></p>
       <label for="bSub">Subject</label><select id="bSub">${t.subjects.map(s => `<option>${esc(s)}</option>`).join('')}</select>
       <label for="bNote">Anything the tutor should know? <small>optional</small></label><textarea id="bNote" rows="3" maxlength="400" placeholder="Your level, goals…"></textarea>
-      <p>Price: <b>${money(price)}</b> · your credits: <b>${money(me.wallet)}</b></p><div class="row"><button class="btn go" id="bOk">Book for ${money(price)}</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
+      ${kind === 'lesson' ? `<label for="bW">Repeat <small>same time every week</small></label><select id="bW"><option value="1">Just this lesson</option><option value="4">4 weeks</option><option value="8">8 weeks</option><option value="12">12 weeks</option></select>` : ''}
+      <p id="bPrice">Price: <b>${money(price)}</b>${t.pack && kind === 'lesson' ? ' · uses 1 prepaid lesson' : ''} · your credits: <b>${money(me.wallet)}</b></p><div class="row"><button class="btn go" id="bOk">Book</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
     $('#bOk').onclick = async () => {
-      try { const j = await api('lessons', { body: { tutor: t.name, start, trial: kind === 'trial', subject: $('#bSub').value, note: $('#bNote').value } }); me.wallet = j.wallet; header(); closeModal(); toast('Booked! See it in My lessons.'); go('/lessons'); }
+      try { const j = await api('lessons', { body: { tutor: t.name, start, trial: kind === 'trial', subject: $('#bSub').value, note: $('#bNote').value, weeks: $('#bW') ? +$('#bW').value : 1 } }); me.wallet = j.wallet; header(); closeModal(); toast(j.lessons > 1 ? `Booked ${j.lessons} weekly lessons!` : 'Booked! See it in My lessons.'); go('/lessons'); }
       catch (e) { if (e.status === 402) { closeModal(); topup(e.data.need); } else { toast(e.message); if (e.status === 409) { closeModal(); loadCal(); } } }
     };
   }
@@ -154,8 +164,8 @@ async function classPage(cid) {
 // ---------- my lessons ----------
 async function lessons() {
   if (need('/lessons')) return;
-  const { lessons, classes } = await api('lessons'); const now = Date.now();
-  const items = [...lessons.map(l => ({ ...l, k: 'lesson' })), ...classes.map(c => ({ ...c, k: 'class' }))].sort((a, b) => a.start - b.start);
+  const { lessons: L, classes } = await api('lessons'); const now = Date.now();
+  const items = [...L.map(l => ({ ...l, k: 'lesson' })), ...classes.map(c => ({ ...c, k: 'class' }))].sort((a, b) => a.start - b.start);
   const up = items.filter(x => x.start + x.minutes * 6e4 > now && x.status !== 'cancelled'), past = items.filter(x => !up.includes(x)).reverse();
   const row = x => {
     const d = new Date(x.start), live = x.start - now < 15 * 6e4 && x.start + x.minutes * 6e4 > now, iAmTutor = x.k === 'lesson' ? x.tutor === me.name : x.mine;
@@ -165,10 +175,11 @@ async function lessons() {
     if (x.status === 'cancelled') acts.push('<span class="tag">Cancelled</span>');
     else if (up.includes(x)) {
       acts.push(`<a class="btn ${live ? 'go' : 'ghost'} small" href="/room/${x.room}?t=${encodeURIComponent(x.k === 'lesson' ? 'Lesson' : x.title)}" data-nav>${live ? 'Join now' : 'Room'}</a>`);
-      if (x.k === 'lesson') acts.push(`<button class="btn ghost small" data-cancel="${x.id}">Cancel</button>`); else acts.push(`<a class="btn ghost small" href="/class/${x.id}" data-nav>Details</a>`);
+      if (x.k === 'lesson') acts.push(`<button class="btn ghost small" data-move="${x.id}" data-tutor="${x.tutor}" data-min="${x.minutes}">Reschedule</button><button class="btn ghost small" data-cancel="${x.id}">Cancel</button>`); else acts.push(`<a class="btn ghost small" href="/class/${x.id}" data-nav>Details</a>`);
     } else if (x.k === 'lesson' && !iAmTutor && !x.reviewed) acts.push(`<button class="btn sun small" data-review="${x.id}">Leave review</button>`);
+    if (x.k === 'lesson' && iAmTutor && x.status !== 'cancelled') acts.push(`<button class="btn ghost small" data-notes="${x.id}">${x.notes || x.homework ? 'Edit notes' : 'Add notes'}</button>`);
     return `<div class="lesson ${x.status === 'cancelled' ? 'cancel' : up.includes(x) ? '' : 'past'}"><div class="date"><small>${d.toLocaleDateString(undefined, { month: 'short' })}</small><b>${d.getDate()}</b></div>
-      <div><div class="kind">${x.k === 'lesson' ? '1-ON-1' : 'GROUP CLASS'}${iAmTutor ? ' · TEACHING' : ''}</div><b>${title}</b><div style="color:var(--dim);font-size:14px">${fmtWhen(x.start)} · ${x.minutes} min · ${who}</div>${x.note && iAmTutor ? `<div style="font-size:13px">Note: ${esc(x.note)}</div>` : ''}</div>
+      <div><div class="kind">${x.k === 'lesson' ? '1-ON-1' : 'GROUP CLASS'}${iAmTutor ? ' · TEACHING' : ''}</div><b>${title}</b><div style="color:var(--dim);font-size:14px">${fmtWhen(x.start)} · ${x.minutes} min · ${who}</div>${x.note && iAmTutor ? `<div style="font-size:13px">Note: ${esc(x.note)}</div>` : ''}${x.series ? `<small class="kind" style="color:var(--dim)">Weekly lesson ${x.series}</small>` : ''}${x.notes ? `<div class="lnotes"><b>Lesson notes</b> ${esc(x.notes)}</div>` : ''}${x.homework ? `<div class="lnotes hw"><b>Homework</b> ${esc(x.homework)}</div>` : ''}</div>
       <div class="row">${acts.join('')}</div></div>`;
   };
   $('#view').innerHTML = `<h1>My lessons</h1><p class="lead">Rooms open 15 minutes before the start.</p>
@@ -176,6 +187,15 @@ async function lessons() {
     ${past.length ? `<h2>Past and cancelled</h2>${past.map(row).join('')}` : ''}`;
   $$('[data-cancel]').forEach(b => b.onclick = async () => { if (!confirm('Cancel this lesson? Free up to 12 hours before; later cancellations are not refunded.')) return; try { const j = await api(`lessons/${b.dataset.cancel}/cancel`, { body: {} }); toast(j.refunded ? 'Cancelled and refunded.' : 'Cancelled (no refund, less than 12 h before).'); await refreshMe(); lessons(); } catch (e) { toast(e.message); } });
   $$('[data-review]').forEach(b => b.onclick = () => review(b.dataset.review));
+  $$('[data-notes]').forEach(b => b.onclick = () => { const l = L.find(z => z.id === b.dataset.notes);
+    modal(`<h3>Lesson notes</h3><label for="nN">What you covered</label><textarea id="nN" rows="4" maxlength="3000">${esc(l.notes || '')}</textarea><label for="nH">Homework <small>optional</small></label><textarea id="nH" rows="3" maxlength="1500">${esc(l.homework || '')}</textarea><div class="row" style="margin-top:12px"><button class="btn go" id="nOk">Save and send</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
+    $('#nOk').onclick = async () => { try { await api(`lessons/${l.id}/notes`, { method: 'PATCH', body: { notes: $('#nN').value, homework: $('#nH').value } }); closeModal(); toast('Notes sent to your student.'); lessons(); } catch (e) { toast(e.message); } }; });
+  $$('[data-move]').forEach(b => b.onclick = async () => {
+    const { slots } = await api(`tutors/${b.dataset.tutor}/slots?minutes=${b.dataset.min == 25 ? 25 : 50}`);
+    const byDay = {}; slots.slice(0, 200).forEach(t => { const d = fmtDay(t); (byDay[d] = byDay[d] || []).push(t); });
+    modal(`<h3>Move this lesson</h3><p style="color:var(--dim)">Free times in the next 7 days (your time zone).</p><div class="moveslots">${Object.entries(byDay).map(([d, ts]) => `<div><b>${d}</b><div class="row">${ts.map(t => `<button class="slot" data-to="${t}">${fmtTime(t)}</button>`).join('')}</div></div>`).join('') || '<p class="empty">No free times this week.</p>'}</div><div class="row" style="margin-top:10px"><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
+    $$('[data-to]').forEach(x => x.onclick = async () => { try { await api(`lessons/${b.dataset.move}/reschedule`, { body: { start: +x.dataset.to } }); closeModal(); toast('Lesson moved.'); lessons(); } catch (e) { toast(e.message); } });
+  });
 }
 function review(lid) {
   let n = 5; modal(`<h3>How was your lesson?</h3><div class="starpick" id="sp">${[1, 2, 3, 4, 5].map(i => `<button data-s="${i}" class="on" aria-label="${i} stars">★</button>`).join('')}</div>
@@ -211,12 +231,16 @@ async function messages(withUser) {
 // ---------- wallet ----------
 function topup(needAmt) {
   if (need()) return;
-  modal(`<h3>Add credits</h3><p class="banner">Demo mode: no card is charged yet. Real payments get switched on before launch.</p>${needAmt ? `<p>You need <b>${money(needAmt)}</b> for this booking. You have ${money(me.wallet)}.</p>` : ''}
+  const card = META.payments === 'stripe';
+  modal(`<h3>Add credits</h3>${card ? '<p style="color:var(--dim)">Pay securely by card with Stripe. Credits are added as soon as the payment goes through.</p>' : '<p class="banner">Demo mode: no card is charged yet. Real payments get switched on before launch.</p>'}${needAmt ? `<p>You need <b>${money(needAmt)}</b> for this booking. You have ${money(me.wallet)}.</p>` : ''}
     <div class="row">${[10, 25, 50, 100].map(a => `<button class="btn ghost" data-a="${a}">${money(a)}</button>`).join('')}</div><div class="row" style="margin-top:12px"><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
-  $$('[data-a]').forEach(b => b.onclick = async () => { const j = await api('wallet/topup', { body: { amount: +b.dataset.a } }); me.wallet = j.wallet; header(); closeModal(); toast(`Added ${money(b.dataset.a)}. Now book again.`); });
+  $$('[data-a]').forEach(b => b.onclick = async () => { if (card) { try { const j = await api('wallet/checkout', { body: { amount: +b.dataset.a } }); location.href = j.url; } catch (e) { toast(e.message); } return; } const j = await api('wallet/topup', { body: { amount: +b.dataset.a } }); me.wallet = j.wallet; header(); closeModal(); toast(`Added ${money(b.dataset.a)}. Now book again.`); });
 }
 async function wallet() {
-  if (need('/wallet')) return; const w = await api('wallet');
+  if (need('/wallet')) return;
+  const paid = new URLSearchParams(location.search).get('paid');
+  if (paid) { try { const j = await api('wallet/confirm', { body: { session: paid } }); me.wallet = j.wallet; header(); if (j.added) toast(`Payment received: ${money(j.added)} added.`); } catch (e) { toast(e.message); } history.replaceState(null, '', '/wallet'); }
+  const w = await api('wallet');
   $('#view').innerHTML = `<h1>Wallet</h1><div class="card row between"><div><div style="color:var(--dim)">Balance</div><div class="price" style="font-size:36px">${money(w.wallet)}</div></div><div class="row"><button class="btn go" id="tu">Add credits</button><button class="btn ghost" id="wOut">Log out</button></div></div>
     <h2>History</h2>${w.ledger.length ? `<div class="card">${w.ledger.map(x => `<div class="row between" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${esc(x.what)}<br><small style="color:var(--dim)">${fmtWhen(x.at)}</small></span><b style="color:${x.amount < 0 ? 'var(--coral)' : 'var(--ink2)'}">${x.amount < 0 ? '−' : '+'}${money(Math.abs(x.amount))}</b></div>`).join('')}</div>` : '<p class="empty">No activity yet.</p>'}`;
   $('#tu').onclick = () => topup(); $('#wOut').onclick = () => $('#out').click();
@@ -230,6 +254,7 @@ async function teach() {
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], avail = {}; for (let d = 0; d < 7; d++) avail[d] = new Set((t.availability || {})[d] || []);
   $('#view').innerHTML = `<h1>${me.isTutor ? 'Teach' : 'Become a tutor'}</h1><p class="lead">${me.isTutor ? 'Your tutor profile, hours and group classes.' : 'Fill in your profile and hours. You can start teaching right away.'}</p>
     ${earn ? `<div class="steps" style="margin-bottom:10px"><div class="card"><b>${money(earn.earned)}</b>earned so far (after ${Math.round(earn.fee * 100)}% fee)</div><div class="card"><b>${money(earn.upcoming)}</b>from upcoming bookings</div><div class="card"><b>${earn.students}</b>students · ${earn.lessons} lessons · ${earn.classes} classes</div></div>
+      <div class="card" style="margin:10px 0"><div class="row between"><div><b>Withdraw earnings</b><div style="color:var(--dim);font-size:14px">Available now: <b id="poBal">…</b> (finished lessons and classes, after the fee)</div></div><button class="btn sun small" id="poGo">Request payout</button></div><div id="poList"></div></div>
       <div class="row"><a class="btn ghost" href="/u/${me.name}" data-nav>View my public profile</a><a class="btn sun" href="#newclass" id="ncJump">+ New group class</a></div>` : ''}
     <h2>Profile</h2><div class="card"><label for="tH">Headline</label><input id="tH" type="text" maxlength="90" value="${esc(t.headline)}" placeholder="e.g. Friendly English teacher for conversation and IELTS">
       <label>Subjects you teach <small>pick up to 6</small></label><div class="tags" id="tS">${META.subjects.map(s => `<button type="button" class="btn small ${t.subjects.includes(s) ? 'go' : 'ghost'}" data-s="${s}">${s}</button>`).join('')}</div>
@@ -246,6 +271,10 @@ async function teach() {
       <div class="row"><div style="flex:1"><label for="gN">Seats</label><input id="gN" type="number" min="2" max="50" value="8"></div><div style="flex:1"><label for="gP">Price per seat (USD)</label><input id="gP" type="number" min="0" max="200" step="0.5" value="${Math.max(1, Math.round(t.price / 3))}"></div><div style="flex:1"><label for="gR">Repeat weekly</label><select id="gR">${[1, 2, 4, 6, 8, 12].map(n => `<option value="${n}">${n === 1 ? 'Just once' : n + ' weeks'}</option>`).join('')}</select></div></div>
       <label for="gD">What will students learn?</label><textarea id="gD" rows="4" maxlength="1500"></textarea>
       <div class="row" style="margin-top:14px"><button class="btn sun" id="gOk">Publish class</button></div></div>` : ''}`;
+  if ($('#poGo')) { const P = await api('payouts'); $('#poBal').textContent = money(P.balance);
+    $('#poList').innerHTML = P.payouts.length ? `<table class="potable">${P.payouts.map(x => `<tr><td>${fmtDay(x.at)}</td><td>${money(x.amount)}</td><td>${esc(x.method)}</td><td><span class="tag">${x.status}</span></td></tr>`).join('')}</table>` : '';
+    $('#poGo').onclick = () => { modal(`<h3>Request a payout</h3><p>Available: <b>${money(P.balance)}</b></p><label for="poA">Amount</label><input id="poA" type="number" min="10" step="1" value="${Math.floor(P.balance)}"><label for="poM">Method</label><select id="poM"><option>PayPal</option><option>Wise</option><option>Bank transfer</option></select><label for="poT">Send to <small>PayPal email, Wise email or IBAN</small></label><input id="poT" type="text" maxlength="120"><div class="row" style="margin-top:12px"><button class="btn go" id="poOk">Request</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
+      $('#poOk').onclick = async () => { try { await api('payouts', { body: { amount: +$('#poA').value, method: $('#poM').value, to: $('#poT').value } }); closeModal(); toast('Payout requested. We pay within 5 working days.'); teach(); } catch (e) { toast(e.message); } }; }; }
   $$('#tS [data-s]').forEach(b => b.onclick = () => { b.classList.toggle('go'); b.classList.toggle('ghost'); });
   let painting = null; const cell = e => e.target.closest('.c');
   $('#ag').onpointerdown = e => { const c = cell(e); if (!c) return; const v = !c.classList.contains('on'); c.classList.toggle('on', v); if (e.pointerType === 'mouse') { painting = v; e.preventDefault(); } };
