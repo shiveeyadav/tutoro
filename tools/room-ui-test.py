@@ -7,7 +7,7 @@ def api(p, body=None, tok=None, method=None):
     try: return json.load(urllib.request.urlopen(r))
     except urllib.error.HTTPError as e: return {'status': e.code, **json.load(e)}
 sfx=str(int(time.time())%100000)
-te=api('register',{'name':'rt'+sfx,'password':'secret1'})['token']; st=api('register',{'name':'rs'+sfx,'password':'secret1'})['token']; out=api('register',{'name':'ro'+sfx,'password':'secret1'})['token']
+te=api('register',{'email':str('rt'+sfx)+'@x.io','name':'rt'+sfx,'password':'secret1'})['token']; st=api('register',{'email':str('rs'+sfx)+'@x.io','name':'rs'+sfx,'password':'secret1'})['token']; out=api('register',{'email':str('ro'+sfx)+'@x.io','name':'ro'+sfx,'password':'secret1'})['token']
 av={str(d):list(range(0,48)) for d in range(7)}; api('me/tutor',{'subjects':['English'],'price':10,'trial':0,'availability':av},te,'PUT')
 slot=[x for x in api('tutors/rt'+sfx+'/slots?minutes=25')['slots'] if x>time.time()*1000+3*3600e3][0]
 les=api('lessons',{'tutor':'rt'+sfx,'start':slot,'trial':True},st)['lesson']; room=les['room']

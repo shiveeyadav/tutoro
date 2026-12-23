@@ -3,7 +3,7 @@ const B='http://localhost:3911/api/'; let ok=0,bad=0;
 const call=async(p,o={},tok)=>{const r=await fetch(B+p,{method:o.method||(o.body?'POST':'GET'),headers:{'Content-Type':'application/json',...(tok?{Authorization:'Bearer '+tok}:{})},body:o.body?JSON.stringify(o.body):undefined});return {s:r.status,j:await r.json()}};
 const t=(n,c,i='')=>{c?ok++:bad++; console.log((c?'PASS ':'FAIL ')+n+(i?' — '+i:''))};
 (async()=>{ const sfx=Date.now()%1e5;
- const st=(await call('register',{body:{name:'ps'+sfx,password:'secret1',tzOffset:330}})).j.token, te=(await call('register',{body:{name:'pt'+sfx,password:'secret1',tzOffset:0}})).j.token, T='pt'+sfx;
+ const st=(await call('register',{body:{email:String('ps'+sfx)+'@x.io',name:'ps'+sfx,password:'secret1',tzOffset:330}})).j.token, te=(await call('register',{body:{email:String('pt'+sfx)+'@x.io',name:'pt'+sfx,password:'secret1',tzOffset:0}})).j.token, T='pt'+sfx;
  const av={}; for(let d=0;d<7;d++) av[d]=d===1?Array.from({length:16},(_,i)=>18+i):[]; // Mondays 09:00-17:00 UTC
  await call('me/tutor',{method:'PUT',body:{subjects:['Maths'],price:20,trial:5,availability:av}},te);
  let r=await call('tutors?times=morning&tz=0'); t('morning filter includes',r.j.tutors.some(x=>x.name===T));

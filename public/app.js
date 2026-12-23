@@ -342,18 +342,30 @@ async function teach() {
 }
 
 // ---------- auth + header ----------
+function forgot() {
+  const t = new URLSearchParams(location.search).get('t'), reset = location.pathname === '/reset';
+  $('#view').innerHTML = `<div class="card" style="max-width:420px;margin:6vh auto"><h1 style="font-size:30px">${reset ? 'Choose a new password' : 'Forgot your password?'}</h1><p class="lead">${reset ? 'At least 6 characters.' : 'Type your username or the e-mail on your account. We will e-mail you a link.'}</p>
+    <form id="ff">${reset ? '<label for="fp">New password</label><input id="fp" type="password" autocomplete="new-password">' : '<label for="fw">Username or e-mail</label><input id="fw" type="text" autocomplete="username">'}
+    <div class="row" style="margin-top:14px"><button class="btn go">${reset ? 'Save new password' : 'Send me a link'}</button><a class="btn ghost" href="/login" data-nav>Back</a></div><p id="ferr" style="color:#a5322a;min-height:1.4em"></p><p id="fok"></p></form></div>`;
+  $('#ff').onsubmit = async e => { e.preventDefault(); $('#ferr').textContent = ''; try {
+    if (reset) { const j = await api('reset', { body: { t, password: $('#fp').value } }); token = j.token; localStorage.setItem('tt_token', token); me = j.me; header(); go('/'); }
+    else { await api('forgot', { body: { who: $('#fw').value.trim() } }); $('#fok').textContent = 'If that account has an e-mail, a link is on its way. Check your inbox (and spam) in a minute.'; }
+  } catch (er) { $('#ferr').textContent = er.message; } };
+}
 function login(next = '/') {
   $('#view').innerHTML = `<div class="card" style="max-width:420px;margin:6vh auto"><h1 style="font-size:32px">Welcome to Tutoro</h1><p class="lead">Learn or teach. One account does both.</p>
     <form id="af"><label for="ad">Your name <small>for new accounts</small></label><input id="ad" type="text" maxlength="40" autocomplete="name">
-    <label for="au">Username</label><input id="au" type="text" maxlength="24" autocomplete="username"><label for="ap">Password</label><input id="ap" type="password" autocomplete="current-password">
-    <div class="row" style="margin-top:14px"><button class="btn go" id="lin">Log in</button><button class="btn ghost" type="button" id="reg">Create account</button></div><p id="aerr" style="color:#a5322a;min-height:1.4em"></p></form></div>`;
-  const doIt = async path => { try { const j = await api(path, { body: { name: $('#au').value, password: $('#ap').value, display: $('#ad').value, tzOffset: tzOff() } }); token = j.token; localStorage.setItem('tt_token', token); me = j.me; header(); go(next === '/login' ? '/' : next); } catch (e) { $('#aerr').textContent = e.message; } };
+    <label for="ae">E-mail <small>for new accounts</small></label><input id="ae" type="email" autocomplete="email">
+    <label for="au">Username <small>(or e-mail to log in)</small></label><input id="au" type="text" maxlength="120" autocomplete="username"><label for="ap">Password</label><input id="ap" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="btn go" id="lin">Log in</button><button class="btn ghost" type="button" id="reg">Create account</button></div><p id="aerr" style="color:#a5322a;min-height:1.4em"></p><p style="margin:0"><a href="/forgot" data-nav>Forgot password?</a></p></form></div>`;
+  const doIt = async path => { try { const j = await api(path, { body: { name: $('#au').value, password: $('#ap').value, display: $('#ad').value, email: path === 'register' ? $('#ae').value.trim() : undefined, tzOffset: tzOff() } }); token = j.token; localStorage.setItem('tt_token', token); me = j.me; header(); go(next === '/login' ? '/' : next); } catch (e) { $('#aerr').textContent = e.message; } };
   $('#af').onsubmit = e => { e.preventDefault(); doIt('login'); }; $('#reg').onclick = () => doIt('register');
 }
 async function refreshMe() { if (token) try { me = await api('me'); } catch (_) { me = null; } header(); }
 function header() {
   $('#right').innerHTML = me ? `<a class="wallet" href="/wallet" data-nav title="Your credits">${money(me.wallet)}</a><button class="bell" id="bell" aria-label="Notifications">🔔${me.unread ? `<b>${me.unread}</b>` : ''}</button>
-    <a class="btn small ${me.isTutor ? 'ghost' : 'sun'}" href="/teach" data-nav>${me.isTutor ? 'Teach' : 'Become a tutor'}</a><button class="btn ghost small" id="out">Log out</button>` : `<a class="btn ghost small" href="/teach" data-nav>Become a tutor</a><a class="btn go small" href="/login" data-nav>Log in</a>`;
+    <a class="btn small ${me.isTutor ? 'ghost' : 'sun'}" href="/teach" data-nav>${me.isTutor ? 'Teach' : 'Become a tutor'}</a>${me.email ? '' : '<button class="btn sun small" id="addem" title="So we can send lesson news and password resets">Add e-mail</button>'}<button class="btn ghost small" id="out">Log out</button>` : `<a class="btn ghost small" href="/teach" data-nav>Become a tutor</a><a class="btn go small" href="/login" data-nav>Log in</a>`;
+  if ($('#addem')) $('#addem').onclick = async () => { const e = prompt('Your e-mail (lesson news and password resets):'); if (!e) return; try { me = await api('me/email', { method: 'PUT', body: { email: e.trim() } }); header(); } catch (er) { alert(er.message); } };
   if ($('#out')) $('#out').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('tt_token'); me = null; header(); go('/'); };
   if ($('#bell')) $('#bell').onclick = async e => { e.stopPropagation(); const old = $('.notes'); if (old) return old.remove(); const { notes } = await api('notes'); me.unread = 0; header();
     document.body.insertAdjacentHTML('beforeend', `<div class="notes">${notes.length ? notes.map(n => `<a href="${esc(n.link || '/')}" data-nav>${esc(n.text)}<br><small>${fmtWhen(n.at)}</small></a>`).join('') : '<p class="empty" style="padding:10px">No notifications yet.</p>'}</div>`); };
@@ -366,7 +378,7 @@ function route() {
   const p = location.pathname; closeModal(); $('.notes')?.remove();
   $$('nav.main a, .mobnav a').forEach(a => a.classList.toggle('on', p.startsWith(a.getAttribute('href')) && a.getAttribute('href') !== '/'));
   let m; const page = (m = p.match(/^\/u\/([a-z0-9_]+)/)) ? () => profile(m[1]) : (m = p.match(/^\/class\/([\w-]+)/)) ? () => classPage(m[1]) : (m = p.match(/^\/room\/([\w-]+)/)) ? () => room(m[1])
-    : (m = p.match(/^\/messages\/([a-z0-9_]+)/)) ? () => messages(m[1]) : { '/tutors': tutors, '/classes': classes, '/lessons': lessons, '/messages': () => messages(), '/wallet': wallet, '/teach': teach, '/login': () => login() }[p] || home;
+    : (m = p.match(/^\/messages\/([a-z0-9_]+)/)) ? () => messages(m[1]) : { '/tutors': tutors, '/classes': classes, '/lessons': lessons, '/messages': () => messages(), '/wallet': wallet, '/teach': teach, '/login': () => login(), '/forgot': forgot, '/reset': forgot }[p] || home;
   Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; });
   if (!location.hash) window.scrollTo(0, 0);
 }

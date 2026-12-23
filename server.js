@@ -10,6 +10,9 @@ const http = require('http'), crypto = require('crypto'), fs = require('fs'), pa
 const PORT = process.env.PORT || 3000, DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data'), PUB = path.join(__dirname, 'public');
 const FEE = +(process.env.PLATFORM_FEE || 0.15); // share kept by the platform from each lesson
 const STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase(), PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+// e-mail through Resend (optional): password reset links
+const RESEND = process.env.RESEND_API_KEY || '', MAIL_FROM = process.env.MAIL_FROM || 'Tutoro <onboarding@resend.dev>', EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+async function mail(to, subject, html) { if (!RESEND || !to) return false; try { const r = await fetch(process.env.RESEND_API || 'https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + RESEND, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html }), signal: AbortSignal.timeout(10000) }); return r.ok; } catch (e) { return false; } }
 const PACKS = [{ size: 5, off: 0 }, { size: 10, off: 0.05 }, { size: 20, off: 0.1 }];
 const PERIODS = { morning: [6, 12], afternoon: [12, 17], evening: [17, 22], night: [22, 30] };
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -110,7 +113,7 @@ const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'applic
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const n = db.sessions[t]; return n && db.users[n] ? db.users[n] : null; };
 async function body(req) { const ch = []; let n = 0; for await (const c of req) { n += c.length; if (n > 2e5) throw new Error('too big'); ch.push(c); } try { return JSON.parse(Buffer.concat(ch).toString() || '{}'); } catch { return {}; } }
 const rate = new Map();
-const meOut = u => ({ name: u.name, display: u.display || u.name, wallet: u.wallet || 0, isTutor: !!u.tutor, tutor: u.tutor, hue: u.hue, tzOffset: u.tzOffset || 0, unread: (u.notes || []).filter(n => !n.read).length });
+const meOut = u => ({ name: u.name, email: u.email || '', display: u.display || u.name, wallet: u.wallet || 0, isTutor: !!u.tutor, tutor: u.tutor, hue: u.hue, tzOffset: u.tzOffset || 0, unread: (u.notes || []).filter(n => !n.read).length });
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'), p = url.pathname;
@@ -121,13 +124,31 @@ const server = http.createServer(async (req, res) => {
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : p.match(re));
       if (M('GET', '/api/meta')) return send(res, 200, { subjects: SUBJECTS, levels: LEVELS, fee: FEE, payments: STRIPE ? 'stripe' : 'demo', currency: CURRENCY });
       // auth
+      if (M('POST', '/api/forgot')) { // e-mail a one-hour reset link; same answer whether or not the account exists
+        const ip0 = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress), f0 = (rate.get('f:' + ip0) || []).filter(t => Date.now() - t < 36e5); if (f0.length >= 5) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' }); f0.push(Date.now()); rate.set('f:' + ip0, f0);
+        if (!RESEND) return send(res, 400, { error: 'Password reset by e-mail is not switched on yet. Contact support.' });
+        const w = clean(b.who, 120).toLowerCase(), u = db.users[w] || Object.values(db.users).find(x => x.email && x.email === w);
+        if (u && u.email && !u.demo) { const t = id(24); db.resets = db.resets || {}; for (const [k, v] of Object.entries(db.resets)) if (Date.now() - v.at > 36e5 || v.user === u.name) delete db.resets[k]; db.resets[t] = { user: u.name, at: Date.now() }; save();
+          const link = (PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers.host}`) + '/reset?t=' + t;
+          mail(u.email, 'Reset your Tutoro password', `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#173b36"><h2 style="margin:0 0 12px">Reset your password</h2><p>Someone (hopefully you) asked to reset the password for the Tutoro account <b>${u.name}</b>. The link works for 1 hour.</p><p style="margin:24px 0"><a href="${link}" style="background:#1f3d39;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:700">Choose a new password</a></p><p style="color:#667;font-size:13px">If you did not ask for this, ignore this e-mail.</p></div>`); }
+        return send(res, 200, { ok: true });
+      }
+      if (M('POST', '/api/reset')) {
+        const r = (db.resets || {})[String(b.t || '')]; if (!r || Date.now() - r.at > 36e5 || !db.users[r.user]) return send(res, 400, { error: 'This link has expired. Ask for a new one.' });
+        const pw = String(b.password || ''); if (pw.length < 6) return send(res, 400, { error: 'Password: at least 6 characters' });
+        const u = db.users[r.user]; u.pw = hash(pw); delete db.resets[String(b.t)]; for (const [k, v] of Object.entries(db.sessions)) if (v === u.name) delete db.sessions[k];
+        const tok = id(24); db.sessions[tok] = u.name; save(); return send(res, 200, { token: tok, me: meOut(u) });
+      }
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, rec = (rate.get(ip) || []).filter(t => Date.now() - t < 6e5); if (rec.length > 25) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); rec.push(Date.now()); rate.set(ip, rec);
-        const name = clean(b.name, 24).toLowerCase(), pw = String(b.password || '');
-        if (!/^[a-z0-9_]{3,24}$/.test(name)) return send(res, 400, { error: 'Username: 3–24 letters, numbers or _' });
+        let name = clean(b.name, 120).toLowerCase(); const pw = String(b.password || ''), email = clean(b.email, 120).toLowerCase();
+        if (p === '/api/login' && name.includes('@')) { const u = Object.values(db.users).find(x => x.email === name); name = u ? u.name : ''; } // log in with username or e-mail
+        if (p === '/api/register' && !/^[a-z0-9_]{3,24}$/.test(name)) return send(res, 400, { error: 'Username: 3–24 letters, numbers or _' });
         if (pw.length < 6) return send(res, 400, { error: 'Password: at least 6 characters' });
-        if (p === '/api/register') { if (db.users[name]) return send(res, 409, { error: 'That username is taken.' }); db.users[name] = { name, display: clean(b.display, 40) || name, pw: hash(pw), created: Date.now(), hue: Math.floor(Math.random() * 360), wallet: 0, tzOffset: +b.tzOffset || 0 }; }
-        else if (!db.users[name] || db.users[name].demo || !checkPw(pw, db.users[name].pw)) return send(res, 401, { error: 'Wrong username or password.' });
+        if (p === '/api/register' && !EMAIL_RE.test(email)) return send(res, 400, { error: 'Add your e-mail: lesson news and password resets go there.' });
+        if (p === '/api/register' && Object.values(db.users).some(x => x.email === email)) return send(res, 409, { error: 'That e-mail already has an account. Log in instead.' });
+        if (p === '/api/register') { if (db.users[name]) return send(res, 409, { error: 'That username is taken.' }); db.users[name] = { email, name, display: clean(b.display, 40) || name, pw: hash(pw), created: Date.now(), hue: Math.floor(Math.random() * 360), wallet: 0, tzOffset: +b.tzOffset || 0 }; }
+        else if (!db.users[name] || db.users[name].demo || !checkPw(pw, db.users[name].pw)) return send(res, 401, { error: 'Wrong username or password. Forgot it? Use "Forgot password".' });
         const tok = id(24); db.sessions[tok] = name; if (b.tzOffset !== undefined) db.users[name].tzOffset = +b.tzOffset || 0; save();
         return send(res, 200, { token: tok, me: meOut(db.users[name]) });
       }
@@ -161,6 +182,8 @@ const server = http.createServer(async (req, res) => {
       if ((m = M('GET', /^\/api\/classes\/([\w-]+)$/))) { const c = db.classes[m[1]]; if (!c) return send(res, 404, { error: 'Class not found' }); return send(res, 200, { class: classPub(c, me), tutor: db.users[c.tutor] && db.users[c.tutor].tutor ? tutorPub(db.users[c.tutor]) : null }); }
 
       if (!me) return send(res, 401, { error: 'Please log in.' });
+      if (M('PUT', '/api/me/email')) { const e = clean(b.email, 120).toLowerCase(); if (!EMAIL_RE.test(e)) return send(res, 400, { error: 'Enter a valid e-mail.' });
+        if (Object.values(db.users).some(x => x.email === e && x.name !== me.name)) return send(res, 409, { error: 'That e-mail is used by another account.' }); me.email = e; save(); return send(res, 200, meOut(me)); }
       if (M('GET', '/api/me')) return send(res, 200, meOut(me));
       if (M('POST', '/api/logout')) { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
       if (M('PATCH', '/api/me')) { if ('display' in b) me.display = clean(b.display, 40) || me.name; if ('tzOffset' in b) me.tzOffset = +b.tzOffset || 0; save(); return send(res, 200, meOut(me)); }
