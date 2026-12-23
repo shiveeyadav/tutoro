@@ -223,6 +223,7 @@ const server = http.createServer(async (req, res) => {
       // book a 1-on-1 lesson
       if (M('POST', '/api/lessons')) {
         const t = db.users[clean(b.tutor, 24)]; if (!t || !t.tutor) return send(res, 404, { error: 'Tutor not found' }); if (t.name === me.name) return send(res, 400, { error: "You can't book yourself." });
+        if (t.demo && STRIPE) return send(res, 400, { error: 'This is a demo profile to show how Tutoro works, so it cannot be booked. Pick a real tutor.' });
         const trial = !!b.trial, minutes = trial ? 25 : 50, start = +b.start;
         if (trial && Object.values(db.lessons).some(l => l.tutor === t.name && l.student === me.name && l.trial && l.status !== 'cancelled')) return send(res, 400, { error: 'You already had a trial with this tutor. Book a full lesson.' });
         if (!(start > Date.now() + HOUR) || !tutorFree(t, start, minutes * 6e4)) return send(res, 409, { error: 'That time is no longer free. Pick another slot.' });
@@ -268,6 +269,7 @@ const server = http.createServer(async (req, res) => {
       }
       if ((m = M('POST', /^\/api\/classes\/([\w-]+)\/join$/))) {
         const c = db.classes[m[1]]; if (!c) return send(res, 404, { error: 'Class not found' }); if (c.tutor === me.name) return send(res, 400, { error: "That's your own class." });
+        if (c.demo && STRIPE) return send(res, 400, { error: 'This is a demo class to show how Tutoro works, so it cannot be joined.' });
         if (c.students.includes(me.name)) return send(res, 400, { error: "You're already in." }); if (c.students.length >= c.seats) return send(res, 409, { error: 'This class is full.' }); if (c.start < Date.now()) return send(res, 400, { error: 'This class already started.' });
         const all = b.series && c.series ? Object.values(db.classes).filter(x => x.series === c.series && x.start >= c.start && !x.students.includes(me.name) && x.students.length < x.seats) : [c];
         const cost = all.reduce((n, x) => n + x.price, 0); if ((me.wallet || 0) < cost) return send(res, 402, { error: `Not enough credits: ${cost} needed. Add credits in your wallet.`, need: cost });

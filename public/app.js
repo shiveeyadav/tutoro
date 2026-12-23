@@ -67,7 +67,7 @@ function tcard(t) {
       <p style="margin:8px 0 0;font-size:14px">${esc(t.bio)}${t.bio && t.bio.length >= 220 ? '…' : ''}</p>
       <div class="stats"><span><b>${stars(t.rating)}</b>${t.reviews ? ` (${t.reviews})` : ''}</span><span><b>${t.students}</b> students</span><span><b>${t.lessons}</b> lessons</span><span>Speaks ${esc(t.speaks.join(', '))}</span></div></div>
     <div class="tside"><div class="price">${money(t.price)} <small>/ 50-min lesson</small></div>
-      ${t.pack ? `<small class="packleft">${t.pack} prepaid lesson${t.pack > 1 ? 's' : ''} left</small>` : ''}<a class="btn go" href="/u/${t.name}?book=trial" data-nav>Book trial · ${money(t.trial)}</a>
+      ${t.pack ? `<small class="packleft">${t.pack} prepaid lesson${t.pack > 1 ? 's' : ''} left</small>` : ''}${t.demo && META.payments === 'stripe' ? '<button class="btn" disabled title="A sample profile that shows how Tutoro works">Sample profile</button>' : `<a class="btn go" href="/u/${t.name}?book=trial" data-nav>Book trial · ${money(t.trial)}</a>`}
       <button class="btn ghost" data-msg="${t.name}">Send message</button><a class="btn ghost small" href="/u/${t.name}" data-nav>View profile</a></div></article>`;
 }
 function bindTcards() { $$('[data-msg]').forEach(b => b.onclick = () => { if (!need()) go('/messages/' + b.dataset.msg); }); bindHearts(); }
