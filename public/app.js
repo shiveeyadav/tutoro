@@ -195,6 +195,7 @@ async function lessons() {
     if (x.status === 'cancelled') acts.push('<span class="tag">Cancelled</span>');
     else if (up.includes(x)) {
       acts.push(`<a class="btn ${live ? 'go' : 'ghost'} small" href="/room/${x.room}?t=${encodeURIComponent(x.k === 'lesson' ? 'Lesson' : x.title)}" data-nav>${live ? 'Join now' : 'Room'}</a>`);
+      acts.push(`<button class="btn ghost small" data-ics="${x.k}:${x.id}">Add to calendar</button>`);
       if (x.k === 'lesson') acts.push(`<button class="btn ghost small" data-move="${x.id}" data-tutor="${x.tutor}" data-min="${x.minutes}">Reschedule</button><button class="btn ghost small" data-cancel="${x.id}">Cancel</button>`); else acts.push(`<a class="btn ghost small" href="/class/${x.id}" data-nav>Details</a>`);
     } else if (x.k === 'lesson' && !iAmTutor && !x.reviewed) acts.push(`<button class="btn sun small" data-review="${x.id}">Leave review</button>`);
     if (x.k === 'lesson' && iAmTutor && x.status !== 'cancelled') acts.push(`<button class="btn ghost small" data-notes="${x.id}">${x.notes || x.homework ? 'Edit notes' : 'Add notes'}</button>`);
@@ -207,6 +208,10 @@ async function lessons() {
     ${past.length ? `<h2>Past and cancelled</h2>${past.map(row).join('')}` : ''}`;
   $$('[data-cancel]').forEach(b => b.onclick = async () => { if (!confirm('Cancel this lesson? Free up to 12 hours before; later cancellations are not refunded.')) return; try { const j = await api(`lessons/${b.dataset.cancel}/cancel`, { body: {} }); toast(j.refunded ? 'Cancelled and refunded.' : 'Cancelled (no refund, less than 12 h before).'); await refreshMe(); lessons(); } catch (e) { toast(e.message); } });
   $$('[data-review]').forEach(b => b.onclick = () => review(b.dataset.review));
+  $$('[data-ics]').forEach(b => b.onclick = () => { const [k, i] = b.dataset.ics.split(':'), x = items.find(z => z.k === k && z.id === i); if (!x) return;
+    const z = t => new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''), t = (x.k === 'lesson' ? `${x.trial ? 'Trial lesson' : 'Lesson'}: ${x.subject} with ${x.tutor === me.name ? x.studentDisplay : x.tutorDisplay}` : `Group class: ${x.title}`) + ' (Tutoro)';
+    const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Tutoro//Lessons//EN', 'BEGIN:VEVENT', `UID:${x.k}-${x.id}@tutoro`, `DTSTAMP:${z(Date.now())}`, `DTSTART:${z(x.start)}`, `DTEND:${z(x.start + x.minutes * 6e4)}`, `SUMMARY:${t.replace(/[,;]/g, ' ')}`, `URL:${location.origin}/room/${x.room}`, `DESCRIPTION:Join from ${location.origin}/lessons`, 'BEGIN:VALARM', 'TRIGGER:-PT15M', 'ACTION:DISPLAY', 'DESCRIPTION:Lesson soon', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = 'tutoro-' + x.k + '.ics'; document.body.appendChild(a); a.click(); a.remove(); toast('Calendar file downloaded: open it to add the lesson.'); });
   $$('[data-notes]').forEach(b => b.onclick = () => { const l = L.find(z => z.id === b.dataset.notes);
     modal(`<h3>Lesson notes</h3><label for="nN">What you covered</label><textarea id="nN" rows="4" maxlength="3000">${esc(l.notes || '')}</textarea><label for="nH">Homework <small>optional</small></label><textarea id="nH" rows="3" maxlength="1500">${esc(l.homework || '')}</textarea><div class="row" style="margin-top:12px"><button class="btn go" id="nOk">Save and send</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
     $('#nOk').onclick = async () => { try { await api(`lessons/${l.id}/notes`, { method: 'PATCH', body: { notes: $('#nN').value, homework: $('#nH').value } }); closeModal(); toast('Notes sent to your student.'); lessons(); } catch (e) { toast(e.message); } }; });

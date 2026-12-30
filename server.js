@@ -247,6 +247,7 @@ const server = http.createServer(async (req, res) => {
       if (M('GET', '/api/wallet')) return send(res, 200, { wallet: me.wallet || 0, ledger: me.ledger || [] });
       if (M('POST', '/api/wallet/topup')) { if (STRIPE) return send(res, 400, { error: 'Add credits with a card.' }); const a = Math.round(+b.amount * 100) / 100; if (!(a >= 5 && a <= 500)) return send(res, 400, { error: 'Top up between 5 and 500.' }); ledger(me, a, 'Credits added (demo — no card charged)'); save(); return send(res, 200, { wallet: me.wallet }); }
       // book a 1-on-1 lesson
+      if (process.env.TEST_MODE && M('POST', '/api/test/remind')) return send(res, 200, { sent: remindSweep(+b.now || Date.now()) });
       if (M('POST', '/api/lessons')) {
         const t = db.users[clean(b.tutor, 24)]; if (!t || !t.tutor) return send(res, 404, { error: 'Tutor not found' }); if (t.name === me.name) return send(res, 400, { error: "You can't book yourself." });
         if (t.demo && STRIPE) return send(res, 400, { error: 'This is a demo profile to show how Tutoro works, so it cannot be booked. Pick a real tutor.' });
@@ -361,4 +362,22 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, head); res.end(buf);
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { error: 'Server error' }); }
 });
+// Reminders: an e-mail and a notification 24 hours and 1 hour before every lesson and group class, to the student(s) and the tutor.
+const REMIND_EVERY = +process.env.REMIND_EVERY_MS || 5 * 6e4;
+function remindBox(title, when, link) { return `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#173b36"><h2 style="margin:0 0 12px">${title}</h2><p style="font-size:15px">${when}</p><p><a href="${link}" style="display:inline-block;background:#173b36;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">Open My lessons</a></p><p style="font-size:12px;color:#777">The video room opens 15 minutes before the start.</p></div>`; }
+function remindSweep(now = Date.now()) {
+  const base = PUBLIC_URL || '', link = base + '/lessons', when = (t, u) => new Date(t + ((u && u.tzOffset) || 0) * -6e4).toUTCString().replace(':00 GMT', '') + ((u && u.tzOffset) ? '' : ' (UTC)');
+  const send1 = (who, title, start, what, tag) => { const u = db.users[who]; if (!u || u.demo) return; notify(who, `${what} ${tag}`, '/lessons'); if (u.email) mail(u.email, `${what} ${tag}`, remindBox(`${what} ${tag}`, `${title} · ${when(start, u)}`, link)); };
+  let n = 0;
+  for (const l of Object.values(db.lessons)) { if (l.status === 'cancelled' || l.demo) continue; const left = l.start - now;
+    for (const [k, ms, tag] of [['rem24', 864e5, 'starts tomorrow'], ['rem1', 36e5, 'starts in 1 hour']]) if (left > 0 && left <= ms && !l[k] && !(k === 'rem24' && left <= 36e5)) {
+      l[k] = now; const title = `${l.trial ? 'Trial lesson' : 'Lesson'} · ${l.subject || ''}`.trim(); send1(l.student, title, l.start, `Your lesson with ${(db.users[l.tutor] || {}).display || l.tutor}`, tag); send1(l.tutor, title, l.start, `Your lesson with ${(db.users[l.student] || {}).display || l.student}`, tag); n++; }
+    if (l.start - now <= 36e5 && !l.rem24) l.rem24 = now; }
+  for (const c of Object.values(db.classes)) { if (c.cancelled || c.demo || !c.students.length) continue; const left = c.start - now;
+    for (const [k, ms, tag] of [['rem24', 864e5, 'starts tomorrow'], ['rem1', 36e5, 'starts in 1 hour']]) if (left > 0 && left <= ms && !c[k] && !(k === 'rem24' && left <= 36e5)) {
+      c[k] = now; for (const st of c.students) send1(st, c.title, c.start, `Your group class "${c.title}"`, tag); send1(c.tutor, c.title, c.start, `Your group class "${c.title}" (${c.students.length} students)`, tag); n++; }
+    if (c.start - now <= 36e5 && !c.rem24) c.rem24 = now; }
+  if (n) save(); return n;
+}
+setInterval(() => { try { remindSweep(); } catch (e) { console.error('reminders', e.message); } }, REMIND_EVERY).unref();
 server.listen(PORT, () => console.log('Tutoro on :' + PORT));
