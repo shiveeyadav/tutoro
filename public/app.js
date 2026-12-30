@@ -39,6 +39,7 @@ async function home() {
   $('#quiz').onclick = () => quiz();
   $('#hs').onsubmit = e => { e.preventDefault(); go('/tutors?subject=' + encodeURIComponent($('#hsSub').value)); };
   const [{ tutors }, { classes }] = await Promise.all([api('tutors'), api('classes')]);
+  if (!tutors.some(t => !t.demo)) $('#ht').insertAdjacentHTML('beforebegin', `<div class="founding"><div><b>Tutoro is brand new.</b> The profiles below are samples while our first tutors join. Teach a subject? <a href="/teach" data-nav>Join as one of our first tutors</a>.</div></div>`);
   $('#ht').innerHTML = tutors.length ? tutors.slice(0, 4).map(tcard).join('') : '<p class="empty">No tutors yet. Be the first: <a href="/teach" data-nav>become a tutor</a>.</p>'; bindTcards();
   $('#hc').innerHTML = classes.length ? classes.slice(0, 6).map(ccard).join('') : '<p class="empty">No group classes scheduled yet.</p>';
 }
@@ -84,7 +85,7 @@ async function tutors() {
       <span class="flabel">on</span>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<button class="chip" data-day="${i}">${d}</button>`).join('')}<button class="chip" id="fSaved">♥ Saved</button></div><div id="tl"><p class="empty">Loading…</p></div>`;
   const load = async () => {
     const p = new URLSearchParams({ subject: $('#fSub').value, speaks: $('#fSpk').value, max: $('#fMax').value, sort: $('#fSort').value, q: $('#fQ').value, tz: tzOff(), times: $$('[data-time].on').map(b => b.dataset.time).join(), days: $$('[data-day].on').map(b => b.dataset.day).join(), saved: $('#fSaved').classList.contains('on') ? 1 : '' });
-    const { tutors } = await api('tutors?' + p); $('#tl').innerHTML = tutors.length ? `<p style="color:var(--dim)">${tutors.length} tutor${tutors.length > 1 ? 's' : ''}</p>` + tutors.map(tcard).join('') : '<p class="empty">No tutors match. Try fewer filters.</p>'; bindTcards();
+    const { tutors } = await api('tutors?' + p); const sampleOnly = tutors.length && !tutors.some(t => !t.demo); $('#tl').innerHTML = tutors.length ? (sampleOnly ? `<div class="founding"><div><b>These are sample profiles</b> while our first tutors join. <a href="/teach" data-nav>Teach on Tutoro</a></div></div>` : '') + `<p style="color:var(--dim)">${tutors.length} tutor${tutors.length > 1 ? 's' : ''}</p>` + tutors.map(tcard).join('') : '<p class="empty">No tutors match. Try fewer filters.</p>'; bindTcards();
   };
   (qs.get('times') || '').split(',').forEach(t => { const c = document.querySelector(`[data-time="${t}"]`); if (c) c.classList.add('on'); });
   if (qs.get('match')) { const A = JSON.parse(localStorage.getItem('tt_goal') || '{}'); $('#view').querySelector('.lead').innerHTML = `<b>Your matches</b> for ${esc(A.subject || 'any subject')}${A.goal ? ' · ' + esc(A.goal) : ''}${A.level ? ' · ' + esc(A.level) : ''}. Book a cheap trial to see who fits best.`; }
@@ -293,8 +294,25 @@ async function wallet() {
 }
 
 // ---------- teach (tutor dashboard) ----------
+function teachPitch() {
+  const keep = 100 - Math.round(META.fee * 100);
+  $('#view').innerHTML = `<section class="hero pitch"><div><h1>Teach on Tutoro. <em>Your price, your hours.</em></h1>
+    <p class="lead">Give 1-on-1 lessons and run live group classes from home. Students book the free times you set and pay up front, so you never chase payments.</p>
+    <div class="row"><a class="btn sun" href="/login?next=/teach" data-nav id="pgo">Create your tutor profile</a><a class="btn ghost" href="/tutors" data-nav>See tutor profiles</a></div>
+    <p style="margin-top:10px;color:var(--dim)">Free to join. Profile takes about 5 minutes.</p></div>
+    <div class="card pitchcard"><b style="font-size:40px;line-height:1">${keep}%</b><span>of every lesson is yours. Tutoro keeps ${100 - keep}% only when you're paid. Ask for a payout from your Teach page.</span></div></section>
+    <h2>Why tutors teach here</h2><div class="steps">
+      <div class="card"><b>Set your own rates</b>Choose your hourly price and a cheap trial lesson. Change them any time.</div>
+      <div class="card"><b>1-on-1 and groups</b>Teach one student, or run a class of up to 50 and earn from every seat.</div>
+      <div class="card"><b>Everything built in</b>Video room, shared whiteboard, chat, lesson notes and packages of lessons.</div></div>
+    <h2>How to start</h2><div class="steps">
+      <div class="card"><b>1. Make an account</b>One account lets you learn and teach.</div>
+      <div class="card"><b>2. Fill in your profile</b>Subjects, languages, a short bio, your price and an intro video link.</div>
+      <div class="card"><b>3. Set your hours</b>Tick the hours you're free each week. Students see them in their own time zone.</div></div>
+    <div class="card" style="margin-top:22px;background:var(--ink);color:#fff"><div class="row between"><div><h3 style="color:#fff">We're welcoming our first tutors</h3><p style="margin:4px 0 0;opacity:.85">Early tutors show up first when students search.</p></div><a class="btn sun" href="/login?next=/teach" data-nav>Become a tutor</a></div></div>`;
+}
 async function teach() {
-  if (need('/teach')) return;
+  if (!me) return teachPitch();
   const t = me.tutor || { subjects: [], speaks: ['English'], price: 15, trial: 5, availability: {}, headline: '', bio: '', country: '', video: '' };
   const earn = me.isTutor ? await api('earnings') : null;
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], avail = {}; for (let d = 0; d < 7; d++) avail[d] = new Set((t.availability || {})[d] || []);
@@ -378,7 +396,7 @@ function route() {
   const p = location.pathname; closeModal(); $('.notes')?.remove();
   $$('nav.main a, .mobnav a').forEach(a => a.classList.toggle('on', p.startsWith(a.getAttribute('href')) && a.getAttribute('href') !== '/'));
   let m; const page = (m = p.match(/^\/u\/([a-z0-9_]+)/)) ? () => profile(m[1]) : (m = p.match(/^\/class\/([\w-]+)/)) ? () => classPage(m[1]) : (m = p.match(/^\/room\/([\w-]+)/)) ? () => room(m[1])
-    : (m = p.match(/^\/messages\/([a-z0-9_]+)/)) ? () => messages(m[1]) : { '/tutors': tutors, '/classes': classes, '/lessons': lessons, '/messages': () => messages(), '/wallet': wallet, '/teach': teach, '/login': () => login(), '/forgot': forgot, '/reset': forgot }[p] || home;
+    : (m = p.match(/^\/messages\/([a-z0-9_]+)/)) ? () => messages(m[1]) : { '/tutors': tutors, '/classes': classes, '/lessons': lessons, '/messages': () => messages(), '/wallet': wallet, '/teach': teach, '/login': () => login(new URLSearchParams(location.search).get('next') || '/'), '/forgot': forgot, '/reset': forgot }[p] || home;
   Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; });
   if (!location.hash) window.scrollTo(0, 0);
 }
